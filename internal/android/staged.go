@@ -3,6 +3,7 @@ package android
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -31,6 +32,35 @@ type Staged struct {
 	MQTTPort      int    `json:"mqttPort,omitempty"`
 	CA            string `json:"ca,omitempty"`
 	Pin           string `json:"pin,omitempty"`
+	// Auth "device": the secret is the one of the device, the agent signs its requests with it and checks the
+	// signatures of its pushes (the feature "device"); the agent accepts any of Token, LegacyToken, PreviousToken
+	Auth          string `json:"auth,omitempty"`
+	LegacyToken   string `json:"legacyToken,omitempty"`
+	PreviousToken string `json:"previousToken,omitempty"`
+}
+
+// Command is the argument form of the setup: content call ... --method setup --arg <base URL> --extra ...
+func (s *Staged) Command() string {
+	cmd := fmt.Sprintf("content call --uri %s --method setup --arg %s --extra deviceId:s:%s --extra secret:s:%s --extra token:s:%s",
+		SetupURI, s.BaseURL, s.DeviceID, s.Secret, s.Token)
+	if s.ServerProject != "" {
+		cmd += " --extra serverProject:s:" + s.ServerProject
+	}
+	if s.MQTTPort > 0 {
+		cmd += fmt.Sprintf(" --extra mqttPort:i:%d", s.MQTTPort)
+	}
+	if s.CA != "" {
+		cmd += " --extra ca:s:" + s.CA
+	}
+	if s.Pin != "" {
+		cmd += " --extra pin:s:" + s.Pin
+	}
+	for _, x := range [][2]string{{"auth", s.Auth}, {"legacyToken", s.LegacyToken}, {"previousToken", s.PreviousToken}} {
+		if x[1] != "" {
+			cmd += " --extra " + x[0] + ":s:" + x[1]
+		}
+	}
+	return cmd
 }
 
 // StagedJSON is the JSON of the staged setup on one line, for a single-quoted shell word: none of its values has a
@@ -46,8 +76,29 @@ func (s *Staged) StagedJSON() (string, error) {
 	return string(raw), nil
 }
 
-// StagedRelease is the JSON of the staged release: the secret as the token.
+// StagedRelease is the JSON of the staged release: the shared secret as the token; empty when it is not allowed.
 func (m *Manager) StagedRelease() string {
+	if !m.sharedAllowed() {
+		return ""
+	}
 	raw, _ := json.Marshal(map[string]string{"token": m.Secret})
+	return string(raw)
+}
+
+// StagedReleaseDevice is the JSON of the staged release of an agent with the feature "device": its secret as the
+// token, the other tokens it may still have; empty without MDM_ANDROID_DEVICE_KEY.
+func (m *Manager) StagedReleaseDevice(serial string) string {
+	if !m.Keys.Enabled() || !ValidSerial(serial) {
+		return ""
+	}
+	token, legacy, previous := m.tokens(serial)
+	out := map[string]string{"token": token}
+	if legacy != "" {
+		out["legacyToken"] = legacy
+	}
+	if previous != "" {
+		out["previousToken"] = previous
+	}
+	raw, _ := json.Marshal(out)
 	return string(raw)
 }
