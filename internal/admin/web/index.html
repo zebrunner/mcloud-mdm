@@ -377,6 +377,9 @@ function androidRows(a) {
     const status = [[d.device_owner ? "device owner" : "not managed", d.device_owner ? "on" : "off"]];
     if (d.pending) status.push(["waiting for sync", "wait"]);
     if (d.unmanaged) status.push(["foreign configuration", "off"]);
+    // the secret of the agent (README.md#per-device-secrets): its own one, or the shared one until its next setup
+    if (d.auth === "shared") status.push(["shared secret: enroll again", "wait"]);
+    else if (d.auth === "device-previous") status.push(["previous device key: enroll again", "wait"]);
     return {id: d.serial, name: d.name || "", model: d.model || "", os: d.os_version ? "Android " + d.os_version : "",
       status, problem: !d.device_owner || d.pending || d.unmanaged, enrolled: !d.unmanaged, seen: d.last_sync_at,
       battery: d.battery, presets: d.presets || {}, raw: d};

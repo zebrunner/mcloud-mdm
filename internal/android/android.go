@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zebrunner/mcloud-mdm/internal/agentauth"
 	"github.com/zebrunner/mcloud-mdm/internal/headwind"
 )
 
@@ -105,7 +106,12 @@ type Manager struct {
 	CA       []byte
 	// Pins are the TLS pins of PublicURL for the agents (HMDM_TLS_PIN, comma separated), empty: none
 	Pins string
-	Now  func() time.Time
+	// Keys are the secrets of the agents: their own ones (MDM_ANDROID_DEVICE_KEY) and the shared one (Secret);
+	// Agents remembers how each agent authenticated, Known caches the devices of Headwind MDM (nil: not used)
+	Keys   *agentauth.Keys
+	Agents *agentauth.Registry
+	Known  *agentauth.Known
+	Now    func() time.Time
 
 	mu sync.Mutex
 	// changed is the time of the last preset change of a device: applied once the device synchronized after it
@@ -116,24 +122,72 @@ type Manager struct {
 
 // Setup is what a device host needs to enroll a device over adb. The secret is the token of the agent too: whoever
 // has it may set the agent up again or release the device over adb, so only the hosts (MDM_ENROLL_TOKEN) get it.
+// The forms with the shared secret (Secret, Configure, Release, Staged) are for the agents before 6.40.2-mcloud and
+// only while MDM_ANDROID_SHARED_SECRET_ALLOWED is true; the ones of the device secret (the agents that list the
+// feature "device") with MDM_ANDROID_DEVICE_KEY only.
 type Setup struct {
-	Serial    string   `json:"serial"`
-	BaseURL   string   `json:"base_url"`
-	Secret    string   `json:"secret,omitempty"`
-	AgentURL  string   `json:"agent_url,omitempty"`
-	ADB       []string `json:"adb"`
-	Configure string   `json:"configure"`
-	Release   string   `json:"release,omitempty"`
+	Serial       string   `json:"serial"`
+	BaseURL      string   `json:"base_url"`
+	Secret       string   `json:"secret,omitempty"`
+	DeviceSecret string   `json:"device_secret,omitempty"`
+	AgentURL     string   `json:"agent_url,omitempty"`
+	ADB          []string `json:"adb"`
+	Configure    string   `json:"configure,omitempty"`
+	Release      string   `json:"release,omitempty"`
+	// ConfigureDevice and ReleaseDevice are the argument forms with the device secret (Android 8 has no content write)
+	ConfigureDevice string `json:"configure_device,omitempty"`
+	ReleaseDevice   string `json:"release_device,omitempty"`
 	// Staged is the setup of the staged form of the agent (its features: staged, Android 9+): written to the
 	// provider by content write on stdin, then a call without arguments: the secret is in no command line
 	Staged *Staged `json:"staged,omitempty"`
+	// StagedDevice is the staged setup with the device secret (the agents with the feature "device")
+	StagedDevice *Staged `json:"staged_device,omitempty"`
 	// New: the device was not a device of the server (the default set of the admin UI applies)
 	New bool `json:"new"`
 }
 
-// ReleaseCommand is the adb shell command that releases the device without the server (the token is the secret).
+// FeatureDevice is the feature of the status of an agent that takes a device secret (6.40.2-mcloud+).
+const FeatureDevice = "device"
+
+// sharedAllowed: the setups may carry the shared secret
+func (m *Manager) sharedAllowed() bool {
+	return m.Keys == nil || m.Keys.SharedAllowed
+}
+
+// ReleaseCommand is the adb shell command that releases the device without the server (the token is the shared
+// secret), empty when the shared secret is not allowed.
 func (m *Manager) ReleaseCommand() string {
+	if !m.sharedAllowed() {
+		return ""
+	}
 	return fmt.Sprintf("content call --uri %s --method release --extra token:s:%s", SetupURI, m.Secret)
+}
+
+// tokens are the extras of the tokens an agent of the device may have: its secret, the shared one (while allowed),
+// its secret under the previous key (a rotation)
+func (m *Manager) tokens(serial string) (token, legacy, previous string) {
+	token = m.Keys.Secret(serial)
+	if m.sharedAllowed() {
+		legacy = m.Secret
+	}
+	return token, legacy, m.Keys.PreviousSecret(serial)
+}
+
+// ReleaseCommandDevice is the release command of an agent with the feature "device", empty without
+// MDM_ANDROID_DEVICE_KEY.
+func (m *Manager) ReleaseCommandDevice(serial string) string {
+	if !m.Keys.Enabled() || !ValidSerial(serial) {
+		return ""
+	}
+	token, legacy, previous := m.tokens(serial)
+	cmd := fmt.Sprintf("content call --uri %s --method release --extra token:s:%s", SetupURI, token)
+	if legacy != "" {
+		cmd += " --extra legacyToken:s:" + legacy
+	}
+	if previous != "" {
+		cmd += " --extra previousToken:s:" + previous
+	}
+	return cmd
 }
 
 func randomHex(n int) string {
@@ -207,7 +261,10 @@ func (m *Manager) Enroll(serial, name, agentURL string) (*Setup, error) {
 		ConfigurationID: dev.ConfigurationID}); err != nil {
 		return nil, err
 	}
-	s := &Setup{Serial: serial, BaseURL: m.PublicURL, Secret: m.Secret, AgentURL: agentURL, New: fresh}
+	if m.Known != nil {
+		m.Known.Add(serial)
+	}
+	s := &Setup{Serial: serial, BaseURL: m.PublicURL, AgentURL: agentURL, New: fresh}
 	// the agent takes the host and the path apart: --arg <scheme://host>, serverProject <path>
 	base, project := m.PublicURL, ""
 	if u, err := url.Parse(m.PublicURL); err == nil && strings.Trim(u.Path, "/") != "" {
@@ -215,31 +272,39 @@ func (m *Manager) Enroll(serial, name, agentURL string) (*Setup, error) {
 		u.Path = ""
 		base = u.String()
 	}
+	staged := func(secret, token string) *Staged {
+		st := &Staged{BaseURL: base, ServerProject: project, DeviceID: serial, Secret: secret, Token: token,
+			MQTTPort: m.MQTTPort, Pin: m.Pins}
+		if len(m.CA) > 0 {
+			st.CA = base64.StdEncoding.EncodeToString(m.CA)
+		}
+		return st
+	}
 	// the token is the secret: an agent set up before accepts a new setup with it only
-	s.Configure = fmt.Sprintf("content call --uri %s --method setup --arg %s --extra deviceId:s:%s --extra secret:s:%s --extra token:s:%s",
-		SetupURI, base, serial, m.Secret, m.Secret)
-	if project != "" {
-		s.Configure += " --extra serverProject:s:" + project
+	if m.sharedAllowed() {
+		s.Secret = m.Secret
+		s.Staged = staged(m.Secret, m.Secret)
+		s.Configure = s.Staged.Command()
+		s.Release = m.ReleaseCommand()
 	}
-	if m.MQTTPort > 0 {
-		s.Configure += fmt.Sprintf(" --extra mqttPort:i:%d", m.MQTTPort)
+	if m.Keys.Enabled() {
+		// an agent with the feature "device" takes any of the tokens: the shared secret of an agent before the
+		// update (while allowed), its secret, its secret under the previous key
+		token, legacy, previous := m.tokens(serial)
+		s.DeviceSecret = token
+		s.StagedDevice = staged(token, token)
+		s.StagedDevice.Auth, s.StagedDevice.LegacyToken, s.StagedDevice.PreviousToken = FeatureDevice, legacy, previous
+		s.ConfigureDevice = s.StagedDevice.Command()
+		s.ReleaseDevice = m.ReleaseCommandDevice(serial)
 	}
-	if len(m.CA) > 0 {
-		s.Configure += " --extra ca:s:" + base64.StdEncoding.EncodeToString(m.CA)
+	configure := s.Configure
+	if s.ConfigureDevice != "" {
+		configure = s.ConfigureDevice
 	}
-	if m.Pins != "" {
-		s.Configure += " --extra pin:s:" + m.Pins
-	}
-	s.Staged = &Staged{BaseURL: base, ServerProject: project, DeviceID: serial, Secret: m.Secret, Token: m.Secret,
-		MQTTPort: m.MQTTPort, Pin: m.Pins}
-	if len(m.CA) > 0 {
-		s.Staged.CA = base64.StdEncoding.EncodeToString(m.CA)
-	}
-	s.Release = m.ReleaseCommand()
 	s.ADB = []string{
 		"adb -s " + serial + " install -r mcloud-mdm-agent.apk",
 		"adb -s " + serial + " shell dpm set-device-owner " + AgentAdmin,
-		"adb -s " + serial + " shell " + s.Configure,
+		"adb -s " + serial + " shell " + configure,
 		"adb -s " + serial + " shell am start -n " + AgentPackage + "/.ui.MainActivity",
 	}
 	return s, nil
@@ -289,6 +354,10 @@ type Device struct {
 	Pending     bool            `json:"pending"`
 	Unmanaged   bool            `json:"unmanaged,omitempty"`
 	Restriction string          `json:"restrictions,omitempty"`
+	// Auth is how its agent authenticated last: device (its own secret), device-previous (its secret under
+	// MDM_ANDROID_DEVICE_KEY_PREVIOUS: set it up again), shared (the shared secret) or unknown (not seen yet)
+	Auth       string `json:"auth"`
+	AuthSeenAt string `json:"auth_seen_at,omitempty"`
 }
 
 // Device is the device of the serial, nil when Headwind MDM does not know it.
@@ -342,6 +411,12 @@ func (m *Manager) Devices() ([]Device, error) {
 		}
 		if at, ok := m.changed[d.Number]; ok {
 			v.Pending = synced.Before(at)
+		}
+		v.Auth = "unknown"
+		if m.Agents != nil {
+			if seen, ok := m.Agents.Get(d.Number); ok {
+				v.Auth, v.AuthSeenAt = string(seen.Mode), seen.LastSeenAt
+			}
 		}
 		out = append(out, v)
 	}
@@ -440,6 +515,15 @@ func (m *Manager) Delete(serial string) error {
 	}
 	if err := m.HW.DeleteDevice(dev.ID); err != nil {
 		return err
+	}
+	// its secret is accepted no more, its MQTT connection is closed; a new agent of the serial starts over
+	if m.Known != nil {
+		m.Known.Forget(serial)
+	}
+	if m.Agents != nil {
+		if err := m.Agents.Forget(serial); err != nil {
+			return err
+		}
 	}
 	list, err := m.HW.Configurations()
 	if err != nil {

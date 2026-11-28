@@ -44,7 +44,10 @@ type Server struct {
 	Commands Commander
 	// Nodes knows the node of each device (STF): MDM_ENFORCE_NODE_BINDING
 	Nodes NodeLookup
-	tlsCA []byte
+	// Gateway serves the agent paths of Headwind MDM under GatewayPrefix (the path of HMDM_PUBLIC_URL); nil: none
+	Gateway       http.Handler
+	GatewayPrefix string
+	tlsCA         []byte
 }
 
 // NodeLookup returns the node a device is bound to (found is false for an unknown device).
@@ -77,7 +80,7 @@ func New(c *config.Config, s *scep.Server, st *state.Store, log *slog.Logger) (*
 }
 
 // Handler routes the devices (/scep, /android/agent.apk), the nodes (/mdm/enroll, /mdm/status, /mdm/release,
-// /android/enroll, /android/status, /android/release: the enrollment token) and /healthz.
+// /android/enroll, /android/status, /android/release: the enrollment token), /healthz and the gateway of the agents.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/scep", s.SCEP)
@@ -89,6 +92,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /android/release", s.androidRelease)
 	mux.HandleFunc("GET /android/agent.apk", s.agentAPK)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	if s.Gateway != nil {
+		// the agents of Headwind MDM (README.md#per-device-secrets): the gateway answers its own paths only
+		mux.Handle(s.GatewayPrefix+"/rest/", s.Gateway)
+		mux.Handle(s.GatewayPrefix+"/files/", s.Gateway)
+	}
 	return mux
 }
 
@@ -220,13 +228,14 @@ func (s *Server) androidEnroll(w http.ResponseWriter, r *http.Request) {
 	if !s.boundToNode(w, r, serial) {
 		return
 	}
-	// staged=1: the node can use the staged form of the agent (the secret on stdin); without it only the argument form
+	// staged=1: the node can use the staged form of the agent (the secret on stdin) and the forms of the device
+	// secret; without it only the argument form with the shared secret
 	staged := r.URL.Query().Get("staged") == "1"
-	if !staged && !s.Config.AndroidLegacySetup {
-		s.Log.Warn("android enrollment refused: a node without the staged setup, MDM_ANDROID_LEGACY_SETUP=false",
-			"serial", serial, "remote", r.RemoteAddr)
-		http.Error(w, "the setup with the secret in its arguments is off (MDM_ANDROID_LEGACY_SETUP=false): update mcloud-agent",
-			http.StatusConflict)
+	if !staged && (!s.Config.AndroidLegacySetup || s.Config.AndroidSharedOff) {
+		s.Log.Warn("android enrollment refused: a node without the staged setup, MDM_ANDROID_LEGACY_SETUP=false or "+
+			"MDM_ANDROID_SHARED_SECRET_ALLOWED=false", "serial", serial, "remote", r.RemoteAddr)
+		http.Error(w, "the setup with the shared secret in its arguments is off (MDM_ANDROID_LEGACY_SETUP=false or "+
+			"MDM_ANDROID_SHARED_SECRET_ALLOWED=false): update mcloud-agent", http.StatusConflict)
 		return
 	}
 	agentURL := ""
@@ -244,16 +253,16 @@ func (s *Server) androidEnroll(w http.ResponseWriter, r *http.Request) {
 		go s.Commands.Enrolled("android", serial)
 	}
 	if !s.Config.AndroidLegacySetup {
-		// no command with the secret in its arguments
-		setup.Configure, setup.Release, setup.ADB = "", "", nil
+		// no command with a secret in its arguments
+		setup.Configure, setup.Release, setup.ConfigureDevice, setup.ReleaseDevice, setup.ADB = "", "", "", "", nil
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Query().Get("format") == "shell" {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		if staged {
-			// staged=<the JSON of the staged form> and command=<the command of the argument form> (if allowed): the
-			// node picks the one of the agent
-			body, err := stagedAnswer(setup.Staged, setup.Configure)
+			// staged_device=, command_device= (the device secret: the agents with the feature "device"), staged=,
+			// command= (the shared secret), the ones allowed: the node picks the one of the agent
+			body, err := stagedAnswer(setup)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -286,11 +295,11 @@ func (s *Server) androidRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	staged := r.URL.Query().Get("staged") == "1"
-	if !staged && !s.Config.AndroidLegacySetup {
-		s.Log.Warn("android release refused: a node without the staged release, MDM_ANDROID_LEGACY_SETUP=false",
-			"serial", serial, "remote", r.RemoteAddr)
-		http.Error(w, "the release with the secret in its arguments is off (MDM_ANDROID_LEGACY_SETUP=false): update mcloud-agent",
-			http.StatusConflict)
+	if !staged && (!s.Config.AndroidLegacySetup || s.Config.AndroidSharedOff) {
+		s.Log.Warn("android release refused: a node without the staged release, MDM_ANDROID_LEGACY_SETUP=false or "+
+			"MDM_ANDROID_SHARED_SECRET_ALLOWED=false", "serial", serial, "remote", r.RemoteAddr)
+		http.Error(w, "the release with the shared secret in its arguments is off (MDM_ANDROID_LEGACY_SETUP=false or "+
+			"MDM_ANDROID_SHARED_SECRET_ALLOWED=false): update mcloud-agent", http.StatusConflict)
 		return
 	}
 	if !s.boundToNode(w, r, serial) {
@@ -299,12 +308,14 @@ func (s *Server) androidRelease(w http.ResponseWriter, r *http.Request) {
 	s.Log.Info("android release command issued", "serial", serial, "staged", staged, "remote", r.RemoteAddr)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	command := ""
+	command, commandDevice := "", ""
 	if s.Config.AndroidLegacySetup {
-		command = s.Android.ReleaseCommand()
+		command, commandDevice = s.Android.ReleaseCommand(), s.Android.ReleaseCommandDevice(serial)
 	}
 	if staged {
-		_, _ = w.Write([]byte("staged=" + s.Android.StagedRelease() + "\n" + lineIf("command=", command)))
+		_, _ = w.Write([]byte(lineIf("staged_device=", s.Android.StagedReleaseDevice(serial)) +
+			lineIf("command_device=", commandDevice) + lineIf("staged=", s.Android.StagedRelease()) +
+			lineIf("command=", command)))
 		return
 	}
 	_, _ = w.Write([]byte(command + "\n"))
@@ -448,7 +459,8 @@ func (s *Server) androidStatus(w http.ResponseWriter, r *http.Request) {
 		sort.Strings(presets)
 		fields = append(fields, [2]string{"device_owner", yesNo(d.Owner)}, [2]string{"last_sync_at", d.LastSyncAt},
 			[2]string{"agent_version", d.Agent}, [2]string{"model", d.Model}, [2]string{"os_version", d.OSVersion},
-			[2]string{"managed", yesNo(!d.Unmanaged)}, [2]string{"presets", strings.Join(presets, ",")})
+			[2]string{"managed", yesNo(!d.Unmanaged)}, [2]string{"presets", strings.Join(presets, ",")},
+			[2]string{"auth", d.Auth}, [2]string{"auth_seen_at", d.AuthSeenAt})
 	}
 	answer(w, r, http.StatusOK, fields)
 }
@@ -461,11 +473,27 @@ func lineIf(key, value string) string {
 	return key + value + "\n"
 }
 
-// stagedAnswer is the answer of a node that can use the staged form: staged=<JSON> and command=<argument form>
-func stagedAnswer(st *android.Staged, command string) (string, error) {
-	raw, err := st.StagedJSON()
-	if err != nil {
-		return "", err
+// stagedAnswer is the answer of a node that can use the staged form: staged_device=<JSON>, command_device=<argument
+// form> (the device secret), staged=<JSON>, command=<argument form> (the shared secret), the ones the setup has
+func stagedAnswer(setup *android.Setup) (string, error) {
+	out := ""
+	for _, x := range []struct {
+		key     string
+		st      *android.Staged
+		command string
+	}{{"device", setup.StagedDevice, setup.ConfigureDevice}, {"", setup.Staged, setup.Configure}} {
+		suffix := ""
+		if x.key != "" {
+			suffix = "_" + x.key
+		}
+		if x.st != nil {
+			raw, err := x.st.StagedJSON()
+			if err != nil {
+				return "", err
+			}
+			out += "staged" + suffix + "=" + raw + "\n"
+		}
+		out += lineIf("command"+suffix+"=", x.command)
 	}
-	return "staged=" + raw + "\n" + lineIf("command=", command), nil
+	return out, nil
 }

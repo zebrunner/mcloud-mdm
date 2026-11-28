@@ -28,6 +28,36 @@ func (s *Server) androidView(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, view)
 }
 
+// AgentsSummary is how the Android agents authenticate (GET /api/android/agents, mcloud-mdm -android-agents): the
+// counts by mode and the agents still without the secret of their device.
+type AgentsSummary struct {
+	DeviceKey     bool             `json:"device_key"`
+	SharedAllowed bool             `json:"shared_allowed"`
+	Counts        map[string]int   `json:"counts"`
+	NeedSetup     []android.Device `json:"need_setup"`
+}
+
+// androidAgents: the agents that still have the shared secret or a secret of the previous key (to enroll again)
+func (s *Server) androidAgents(w http.ResponseWriter, _ *http.Request) {
+	if !s.androidEnabled(w) {
+		return
+	}
+	devices, err := s.Android.Devices()
+	if err != nil {
+		fail(w, http.StatusBadGateway, err)
+		return
+	}
+	out := AgentsSummary{DeviceKey: s.Config.AndroidDeviceKey != "", SharedAllowed: !s.Config.AndroidSharedOff,
+		Counts: map[string]int{}, NeedSetup: []android.Device{}}
+	for _, d := range devices {
+		out.Counts[d.Auth]++
+		if d.Auth != "device" {
+			out.NeedSetup = append(out.NeedSetup, d)
+		}
+	}
+	reply(w, http.StatusOK, out)
+}
+
 func (s *Server) androidEnabled(w http.ResponseWriter) bool {
 	if s.Android == nil {
 		fail(w, http.StatusNotFound, errors.New("no Android: HMDM_URL is not set"))
