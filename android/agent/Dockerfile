@@ -37,12 +37,16 @@ RUN --mount=type=cache,target=/root/.gradle \
     && mkdir /out \
     && zipalign -p 4 app/build/outputs/apk/opensource/release/app-opensource-release-unsigned.apk /out/aligned.apk
 
-# the key of the agent: Android updates a device owner app signed with the same key only, keep it for good
+# the key of the agent: Android updates a device owner app signed with the same key only, keep it for good. A stage of
+# its own that make agent never takes from the cache (--no-cache-filter sign): the cache key of a step does not
+# include its secrets, a cached step would give the APK signed with the key of an earlier build
+FROM build AS sign
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN --mount=type=secret,id=agent_keystore,required=true \
     --mount=type=secret,id=agent_keystore_password,required=true \
     apksigner sign --ks /run/secrets/agent_keystore --ks-pass file:/run/secrets/agent_keystore_password \
       --out /out/mcloud-mdm-agent.apk /out/aligned.apk \
-    && apksigner verify /out/mcloud-mdm-agent.apk
+    && apksigner verify --print-certs /out/mcloud-mdm-agent.apk | grep -E 'DN|SHA-256'
 
 FROM scratch
-COPY --from=build /out/mcloud-mdm-agent.apk /
+COPY --from=sign /out/mcloud-mdm-agent.apk /
