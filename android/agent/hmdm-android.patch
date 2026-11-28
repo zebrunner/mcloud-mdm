@@ -1,20 +1,21 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index abcf02e..cee39ea 100644
+index abcf02e..9a43c05 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
-@@ -41,8 +41,9 @@ android {
+@@ -41,8 +41,10 @@ android {
          // downgrade the dependency to com.fasterxml.jackson to 2.13.5
          minSdkVersion 26
          targetSdkVersion 34
 -        versionCode 15400
 -        versionName "6.40"
-+        // MCloud: 6.40 of Headwind MDM, patch level 1 of mcloud-mdm (the TLS pin): an update over MDM compares the code
-+        versionCode 15401
-+        versionName "6.40.1-mcloud"
++        // MCloud: 6.40 of Headwind MDM, patch level 2 of mcloud-mdm (the secret of the device): an update over MDM
++        // compares the code
++        versionCode 15402
++        versionName "6.40.2-mcloud"
          testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
          dataBinding {
              enabled = true
-@@ -55,10 +56,10 @@ android {
+@@ -55,10 +57,10 @@ android {
          multiDexEnabled true
 
          // Default URL of the web panel (scheme + host!)
@@ -155,6 +156,187 @@ index 8d9a16f..45682e5 100644
                  } catch (Exception e) {
                  }
 
+diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/DeviceAuth.java b/app/src/main/java/com/hmdm/launcher/mcloud/DeviceAuth.java
+new file mode 100644
+index 0000000..fc41c88
+--- /dev/null
++++ b/app/src/main/java/com/hmdm/launcher/mcloud/DeviceAuth.java
+@@ -0,0 +1,175 @@
++package com.hmdm.launcher.mcloud;
++
++import android.content.Context;
++import android.net.Uri;
++
++import com.hmdm.launcher.helper.CryptoHelper;
++import com.hmdm.launcher.helper.SettingsHelper;
++
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++import java.util.Locale;
++
++import javax.crypto.Mac;
++import javax.crypto.spec.SecretKeySpec;
++
++import okhttp3.Interceptor;
++import okhttp3.Request;
++import okio.Buffer;
++
++/**
++ * MCloud: the requests of an agent with the secret of its device (Secret.deviceMode()) to mcloud-mdm, the gateway in
++ * front of Headwind MDM (README.md#per-device-secrets of mcloud-mdm). Every request to the server is signed:
++ *
++ * X-MCloud-Device: <device ID>
++ * X-MCloud-Signature: v1=<hex HMAC-SHA256(secret, "mcloud-mdm/android/request/v1\n" + device ID + "\n" + method + "\n"
++ *     + URI as sent + "\n" + hex SHA-256 of the body)>
++ *
++ * The configuration the gateway answers is signed with the secret too (configSignature), the MQTT login is the user
++ * "mcloud" with mqttPassword. With the shared secret (an older server) nothing changes: the signatures of Headwind MDM.
++ * No timestamp: the tests of a farm change the clock of the device.
++ */
++public final class DeviceAuth {
++
++    public static final String HEADER_DEVICE = "X-MCloud-Device";
++    public static final String HEADER_SIGNATURE = "X-MCloud-Signature";
++    static final String CONTEXT_REQUEST = "mcloud-mdm/android/request/v1\n";
++    static final String CONTEXT_MQTT = "mcloud-mdm/android/mqtt/v1\n";
++    static final String CONTEXT_CONFIG = "mcloud-mdm/android/config/v1\n";
++    static final String CONTEXT_PUSH = "mcloud-mdm/android/push/v1\n";
++    public static final String MQTT_USER = "mcloud";
++    private static final String LEGACY_MQTT_USER = "hmdm";
++
++    // the application, set by SetupProvider.onCreate (the providers start before the other components)
++    private static volatile Context appContext;
++
++    /** INTERCEPTOR signs the requests of an OkHttp client to the server (Tls.okHttp adds it to every client). */
++    public static final Interceptor INTERCEPTOR = chain -> {
++        Request request = chain.request();
++        Context context = appContext;
++        if (!Secret.deviceMode() || context == null || !sameServer(context, request.url().host(), request.url().port())) {
++            return chain.proceed(request);
++        }
++        byte[] body = new byte[0];
++        if (request.body() != null) {
++            Buffer buffer = new Buffer();
++            request.body().writeTo(buffer);
++            body = buffer.readByteArray();
++        }
++        String uri = request.url().encodedPath();
++        if (request.url().encodedQuery() != null) {
++            uri += "?" + request.url().encodedQuery();
++        }
++        String device = SettingsHelper.getInstance(context).getDeviceId();
++        return chain.proceed(request.newBuilder()
++                .header(HEADER_DEVICE, device)
++                .header(HEADER_SIGNATURE, "v1=" + requestSignature(device, request.method(), uri, body))
++                .build());
++    };
++
++    private DeviceAuth() {
++    }
++
++    static void init(Context context) {
++        appContext = context.getApplicationContext();
++    }
++
++    public static boolean deviceMode() {
++        return Secret.deviceMode();
++    }
++
++    /** sameServer reports the host and the port of the server of the setup: no other host gets the signature. */
++    static boolean sameServer(Context context, String host, int port) {
++        SettingsHelper settings = SettingsHelper.getInstance(context);
++        if (!settings.isBaseUrlSet() || host == null) {
++            return false;
++        }
++        Uri base = Uri.parse(settings.getBaseUrl());
++        int basePort = base.getPort();
++        if (basePort < 0) {
++            basePort = "https".equals(base.getScheme()) ? 443 : 80;
++        }
++        return host.equalsIgnoreCase(base.getHost()) && port == basePort;
++    }
++
++    /** sign adds the headers to a download of the agent (HttpURLConnection, GET) from the server. */
++    public static void sign(Context context, HttpURLConnection connection, URL url) {
++        if (!Secret.deviceMode() || context == null) {
++            return;
++        }
++        int port = url.getPort() >= 0 ? url.getPort() : url.getDefaultPort();
++        if (!sameServer(context, url.getHost(), port)) {
++            return;
++        }
++        String uri = url.getFile();
++        if (uri == null || uri.isEmpty()) {
++            uri = "/";
++        }
++        String device = SettingsHelper.getInstance(context).getDeviceId();
++        connection.setRequestProperty(HEADER_DEVICE, device);
++        connection.setRequestProperty(HEADER_SIGNATURE, "v1=" + requestSignature(device, connection.getRequestMethod(), uri, new byte[0]));
++    }
++
++    static String requestSignature(String device, String method, String uri, byte[] body) {
++        return hmac(Secret.value(), CONTEXT_REQUEST + device + "\n" + method.toUpperCase(Locale.ROOT) + "\n" + uri + "\n"
++                + hex(sha256(body)));
++    }
++
++    /** mqttUser is the MQTT user of the agent: "mcloud" with the secret of the device, "hmdm" of Headwind MDM else. */
++    public static String mqttUser() {
++        return Secret.deviceMode() ? MQTT_USER : LEGACY_MQTT_USER;
++    }
++
++    /** mqttPassword is the MQTT password of the agent of the device. */
++    public static String mqttPassword(String deviceId) {
++        if (Secret.deviceMode()) {
++            return hmac(Secret.value(), CONTEXT_MQTT + deviceId);
++        }
++        return CryptoHelper.getSHA1String(LEGACY_MQTT_USER + Secret.value());
++    }
++
++    /** configSignature is the signature of the data of a configuration the agent expects in X-Response-Signature. */
++    public static String configSignature(String deviceId, String data) {
++        if (Secret.deviceMode()) {
++            return hmac(Secret.value(), CONTEXT_CONFIG + deviceId + "\n" + data);
++        }
++        return CryptoHelper.getSHA1String(Secret.value() + data);
++    }
++
++    static String hmac(String key, String message) {
++        try {
++            Mac mac = Mac.getInstance("HmacSHA256");
++            mac.init(new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
++            return hex(mac.doFinal(message.getBytes(StandardCharsets.UTF_8)));
++        } catch (Exception e) {
++            throw new IllegalStateException("HmacSHA256", e);
++        }
++    }
++
++    private static byte[] sha256(byte[] data) {
++        try {
++            return MessageDigest.getInstance("SHA-256").digest(data);
++        } catch (Exception e) {
++            throw new IllegalStateException("SHA-256", e);
++        }
++    }
++
++    static String hex(byte[] data) {
++        StringBuilder sb = new StringBuilder(data.length * 2);
++        for (byte b : data) {
++            sb.append(String.format(Locale.ROOT, "%02x", b & 0xff));
++        }
++        return sb.toString();
++    }
++
++    /** equal compares two hex values in constant time, any case. */
++    static boolean equal(String a, String b) {
++        if (a == null || b == null) {
++            return false;
++        }
++        return MessageDigest.isEqual(a.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8),
++                b.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
++    }
++}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Mqtt.java b/app/src/main/java/com/hmdm/launcher/mcloud/Mqtt.java
 new file mode 100644
 index 0000000..a1521e2
@@ -217,6 +399,143 @@ index 0000000..a1521e2
 +        return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
 +    }
 +}
+diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/PushVerifier.java b/app/src/main/java/com/hmdm/launcher/mcloud/PushVerifier.java
+new file mode 100644
+index 0000000..82c2265
+--- /dev/null
++++ b/app/src/main/java/com/hmdm/launcher/mcloud/PushVerifier.java
+@@ -0,0 +1,97 @@
++package com.hmdm.launcher.mcloud;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import com.hmdm.launcher.Const;
++import com.hmdm.launcher.json.PushMessage;
++import com.hmdm.launcher.util.RemoteLogger;
++
++import org.json.JSONObject;
++
++/**
++ * MCloud: the pushes of an agent with the secret of its device (Secret.deviceMode()). The MQTT proxy of mcloud-mdm
++ * wraps every push of Headwind MDM:
++ *
++ * {"mcloud": 1, "seq": n, "msg": "<the message of Headwind MDM>", "sig": "<hex HMAC-SHA256(secret,
++ *     "mcloud-mdm/android/push/v1\n" + device ID + "\n" + n + "\n" + msg)>"}
++ *
++ * The agent takes msg only when the signature is right and n is above the last number it accepted (saved before the
++ * push runs): an unsigned, forged, old or replayed push is refused and logged. n comes from the server (its clock in
++ * milliseconds, always growing): the clock of the device does not matter. A setup starts the numbers again (another
++ * server may number lower).
++ */
++public final class PushVerifier {
++
++    private static final String PREFS = "mcloud";
++    private static final String KEY_SEQ = "pushSeq";
++    private static final Object LOCK = new Object();
++
++    private PushVerifier() {
++    }
++
++    /** open returns the message of a signed push, or null (refused and logged); with the shared secret the payload. */
++    public static String open(Context context, String deviceId, String payload) {
++        if (!Secret.deviceMode()) {
++            return payload;
++        }
++        long seq;
++        String msg;
++        String sig;
++        try {
++            JSONObject envelope = new JSONObject(payload);
++            if (envelope.optInt("mcloud", 0) != 1 || !envelope.has("seq") || !envelope.has("msg")) {
++                refuse(context, "an unsigned push");
++                return null;
++            }
++            seq = envelope.getLong("seq");
++            msg = envelope.getString("msg");
++            sig = envelope.optString("sig", null);
++        } catch (Exception e) {
++            refuse(context, "an unsigned push");
++            return null;
++        }
++        String expected = DeviceAuth.hmac(Secret.value(), DeviceAuth.CONTEXT_PUSH + deviceId + "\n" + seq + "\n" + msg);
++        if (!DeviceAuth.equal(expected, sig)) {
++            refuse(context, "a push with a wrong signature");
++            return null;
++        }
++        synchronized (LOCK) {
++            SharedPreferences prefs = prefs(context);
++            long last = prefs.getLong(KEY_SEQ, 0);
++            if (seq <= last) {
++                refuse(context, "an old or replayed push (" + seq + " <= " + last + ")");
++                return null;
++            }
++            prefs.edit().putLong(KEY_SEQ, seq).commit();
++        }
++        return msg;
++    }
++
++    /** allowUnsigned: a push without a signature (HTTP polling) acts only when it loads the signed configuration. */
++    public static boolean allowUnsigned(Context context, PushMessage message) {
++        if (!Secret.deviceMode() || message == null) {
++            return true;
++        }
++        if (PushMessage.TYPE_CONFIG_UPDATED.equals(message.getMessageType())) {
++            return true;
++        }
++        refuse(context, "an unsigned push " + message.getMessageType() + " (polling)");
++        return false;
++    }
++
++    /** reset starts the numbers again (a setup). */
++    static void reset(Context context) {
++        synchronized (LOCK) {
++            prefs(context).edit().remove(KEY_SEQ).commit();
++        }
++    }
++
++    private static void refuse(Context context, String reason) {
++        RemoteLogger.log(context, Const.LOG_WARN, "MCloud: refused " + reason);
++    }
++
++    private static SharedPreferences prefs(Context context) {
++        return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++    }
++}
+diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Reconnect.java b/app/src/main/java/com/hmdm/launcher/mcloud/Reconnect.java
+new file mode 100644
+index 0000000..9d3176a
+--- /dev/null
++++ b/app/src/main/java/com/hmdm/launcher/mcloud/Reconnect.java
+@@ -0,0 +1,28 @@
++package com.hmdm.launcher.mcloud;
++
++import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
++
++import com.hmdm.launcher.helper.ConfigUpdater;
++import com.hmdm.launcher.server.ServerServiceKeeper;
++import com.hmdm.launcher.util.PushNotificationMqttWrapper;
++
++/**
++ * MCloud: a setup of a running agent (a new secret, server or trust) applies to its connections at once: the API
++ * clients are made again, MQTT disconnects and the configuration update connects it again with the new login.
++ */
++final class Reconnect {
++
++    private Reconnect() {
++    }
++
++    static void afterSetup(Context context) {
++        final Context app = context.getApplicationContext();
++        new Handler(Looper.getMainLooper()).post(() -> {
++            ServerServiceKeeper.resetServices();
++            PushNotificationMqttWrapper.getInstance().disconnectIfConnected(app);
++            ConfigUpdater.forceConfigUpdate(app);
++        });
++    }
++}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Release.java b/app/src/main/java/com/hmdm/launcher/mcloud/Release.java
 new file mode 100644
 index 0000000..9696070
@@ -267,10 +586,10 @@ index 0000000..9696070
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Secret.java b/app/src/main/java/com/hmdm/launcher/mcloud/Secret.java
 new file mode 100644
-index 0000000..dcc568e
+index 0000000..6c60dcf
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Secret.java
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,80 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.content.Context;
@@ -278,16 +597,26 @@ index 0000000..dcc568e
 +
 +import com.hmdm.launcher.BuildConfig;
 +
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++
 +/**
-+ * MCloud: the shared secret of the server (MQTT password, request signatures), set over adb by SetupProvider instead of
-+ * being built into the APK: one APK for every farm.
++ * MCloud: the secret of the agent, set over adb by SetupProvider instead of being built into the APK: one APK for
++ * every farm. Either the shared secret of Headwind MDM (the request signatures and the MQTT password of Headwind MDM)
++ * or, with "auth": "device" in the setup, the secret of this device only (mcloud-mdm 6.40.2+, README.md#per-device-
++ * secrets of mcloud-mdm): then DeviceAuth signs every request and the MQTT login with it and PushVerifier checks the
++ * signature of every push. The secret is the token of setup and release too.
 + */
 +public final class Secret {
 +
 +    private static final String PREFS = "mcloud";
 +    private static final String KEY = "secret";
++    private static final String KEY_AUTH = "auth";
++    public static final String AUTH_DEVICE = "device";
++    public static final String AUTH_SHARED = "shared";
 +
 +    private static volatile String value = BuildConfig.REQUEST_SIGNATURE;
++    private static volatile boolean device;
 +
 +    private Secret() {
 +    }
@@ -296,31 +625,45 @@ index 0000000..dcc568e
 +        return value;
 +    }
 +
++    /** deviceMode reports the secret of this device: mcloud-mdm is the server, every request and push is signed. */
++    public static boolean deviceMode() {
++        return device;
++    }
++
 +    public static boolean isSet(Context context) {
 +        return prefs(context).getString(KEY, null) != null;
 +    }
 +
-+    /** matches compares the token with the saved secret in constant time. */
++    /** auth is the kind of the saved secret: AUTH_DEVICE, AUTH_SHARED, or null before the first setup. */
++    static String auth(Context context) {
++        if (!isSet(context)) {
++            return null;
++        }
++        return AUTH_DEVICE.equals(prefs(context).getString(KEY_AUTH, null)) ? AUTH_DEVICE : AUTH_SHARED;
++    }
++
++    /** matches compares a token with the saved secret in constant time. */
 +    static boolean matches(Context context, String token) {
 +        String saved = prefs(context).getString(KEY, null);
 +        if (saved == null || token == null) {
 +            return false;
 +        }
-+        return java.security.MessageDigest.isEqual(
-+                saved.getBytes(java.nio.charset.StandardCharsets.UTF_8),
-+                token.getBytes(java.nio.charset.StandardCharsets.UTF_8));
++        return MessageDigest.isEqual(saved.getBytes(StandardCharsets.UTF_8), token.getBytes(StandardCharsets.UTF_8));
 +    }
 +
 +    static void load(Context context) {
-+        String saved = prefs(context).getString(KEY, null);
++        SharedPreferences prefs = prefs(context);
++        String saved = prefs.getString(KEY, null);
 +        if (saved != null && !saved.isEmpty()) {
 +            value = saved;
++            device = AUTH_DEVICE.equals(prefs.getString(KEY_AUTH, null));
 +        }
 +    }
 +
-+    static void save(Context context, String secret) {
-+        prefs(context).edit().putString(KEY, secret).commit();
++    static void save(Context context, String secret, boolean deviceSecret) {
++        prefs(context).edit().putString(KEY, secret).putString(KEY_AUTH, deviceSecret ? AUTH_DEVICE : AUTH_SHARED).commit();
 +        value = secret;
++        device = deviceSecret;
 +    }
 +
 +    private static SharedPreferences prefs(Context context) {
@@ -329,10 +672,10 @@ index 0000000..dcc568e
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java b/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java
 new file mode 100644
-index 0000000..b9f6eb9
+index 0000000..bc8de58
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,210 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.content.ContentProvider;
@@ -370,18 +713,24 @@ index 0000000..b9f6eb9
 + * Only adb shell and root may call it. Every user of adb is the shell uid (the remote debug of the farm too), so once
 + * the agent has its secret, setup and release need it as the token: nobody without the secret of the server moves
 + * the device to another server or removes the device owner. The secret is never returned.
++ *
++ * --extra auth:s:device (mcloud-mdm with MDM_ANDROID_DEVICE_KEY): the secret is the one of this device, the agent
++ * signs its requests and checks its pushes with it (DeviceAuth, PushVerifier). The token may be any of token,
++ * legacyToken (the shared secret of a setup before) and previousToken (the secret of a rotated key).
 + */
 +public class SetupProvider extends ContentProvider {
 +
 +    private static final int SHELL_UID = 2000;
 +    private static final int ROOT_UID = 0;
-+    // what this agent accepts, for the enroll scripts: the TLS pin, the staged parameters of "content write"
-+    private static final String FEATURES = "pin,staged";
++    // what this agent accepts, for the enroll scripts: the TLS pin, the staged parameters of "content write", the
++    // secret of the device (auth=device)
++    private static final String FEATURES = "pin,staged,device";
 +
 +    @Override
 +    public boolean onCreate() {
 +        // providers are created before the other components of the app: the secret is ready for all of them
 +        Secret.load(getContext());
++        DeviceAuth.init(getContext());
 +        Tls.init(getContext());
 +        Watchdog.ensure(getContext());
 +        return true;
@@ -391,10 +740,15 @@ index 0000000..b9f6eb9
 +        if (!Secret.isSet(getContext())) {
 +            return;
 +        }
-+        String token = extras != null ? extras.getString("token") : null;
-+        if (!Secret.matches(getContext(), token)) {
-+            throw new SecurityException("the token (the secret of the server) is required");
++        // the secret of the agent: the one of its device, or the shared one of a setup before (legacyToken), or the
++        // one of a rotated key (previousToken)
++        for (String key : new String[]{"token", "legacyToken", "previousToken"}) {
++            String token = extras != null ? extras.getString(key) : null;
++            if (token != null && Secret.matches(getContext(), token)) {
++                return;
++            }
 +        }
++        throw new SecurityException("the token (the secret of the server) is required");
 +    }
 +
 +    private static void checkCaller() {
@@ -446,14 +800,21 @@ index 0000000..b9f6eb9
 +            if (secret == null || secret.length() < 16) {
 +                throw new IllegalArgumentException("secret (16+ characters) is required");
 +            }
++            String auth = extras.getString("auth");
++            if (auth != null && !auth.isEmpty() && !Secret.AUTH_DEVICE.equals(auth)) {
++                throw new IllegalArgumentException("auth: device, or none (the shared secret)");
++            }
++            boolean deviceSecret = Secret.AUTH_DEVICE.equals(auth);
 +            List<String> pins = Tls.parsePins(extras.getString("pin"));
 +            String ca = extras.getString("ca");
 +            X509Certificate caCert = ca != null && !ca.isEmpty() ? TrustedCa.parse(ca) : null;
 +            settings.setBaseUrl(baseUrl);
 +            settings.setSecondaryBaseUrl(baseUrl);
 +            settings.setServerProject(extras.getString("serverProject", ""));
++            boolean configured = settings.getConfig() != null;
 +            settings.setDeviceId(deviceId.trim());
-+            Secret.save(getContext(), secret);
++            Secret.save(getContext(), secret, deviceSecret);
++            PushVerifier.reset(getContext());
 +            int mqttPort = extras.getInt("mqttPort", 0);
 +            if (mqttPort < 0 || mqttPort > 65535) {
 +                throw new IllegalArgumentException("mqttPort: 1-65535");
@@ -466,6 +827,12 @@ index 0000000..b9f6eb9
 +            if (pins.isEmpty() && baseUrl.startsWith("https://")) {
 +                RemoteLogger.log(getContext(), Const.LOG_WARN, "Setup without a TLS pin: the agent trusts the "
 +                        + "system CAs" + (caCert != null ? " and the CA of the setup" : "") + " for " + baseUrl);
++            }
++            RemoteLogger.log(getContext(), Const.LOG_INFO, "Setup: " + (deviceSecret ? "the secret of the device"
++                    : "the shared secret of the server"));
++            if (configured) {
++                // the connections of the agent use the new server, secret and trust: MQTT logs in again
++                Reconnect.afterSetup(getContext());
 +            }
 +        } else if ("release".equals(method)) {
 +            if (!Secret.isSet(getContext())) {
@@ -483,6 +850,8 @@ index 0000000..b9f6eb9
 +        result.putString("deviceId", settings.getDeviceId());
 +        result.putBoolean("configLoaded", settings.getConfig() != null);
 +        result.putBoolean("secretSet", Secret.isSet(getContext()));
++        // the kind of the secret: device (its own) or shared (of the server); never the secret
++        result.putString("auth", Secret.auth(getContext()));
 +        result.putString("mqtt", settings.isBaseUrlSet() ? Mqtt.uri(getContext(), Uri.parse(settings.getBaseUrl()).getHost(),
 +                com.hmdm.launcher.BuildConfig.MQTT_PORT) : null);
 +        result.putBoolean("caInstalled", TrustedCa.installed(getContext()));
@@ -693,10 +1062,10 @@ index 0000000..31494b2
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Tls.java b/app/src/main/java/com/hmdm/launcher/mcloud/Tls.java
 new file mode 100644
-index 0000000..0126994
+index 0000000..6ce0cae
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Tls.java
-@@ -0,0 +1,431 @@
+@@ -0,0 +1,435 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.content.Context;
@@ -896,9 +1265,13 @@ index 0000000..0126994
 +        return context;
 +    }
 +
-+    /** okHttp makes an OkHttp client of the agent trust the server like the rest of the agent. */
++    /**
++     * okHttp makes an OkHttp client of the agent trust the server like the rest of the agent, and sign its requests to
++     * the server with the secret of the device (DeviceAuth).
++     */
 +    public static OkHttpClient.Builder okHttp(OkHttpClient.Builder builder) {
-+        return builder.sslSocketFactory(socketFactory(), TRUST).hostnameVerifier(VERIFIER);
++        return builder.sslSocketFactory(socketFactory(), TRUST).hostnameVerifier(VERIFIER)
++                .addInterceptor(DeviceAuth.INTERCEPTOR);
 +    }
 +
 +    static String pin(Certificate certificate) {
@@ -1345,7 +1718,7 @@ index 8760f02..d9f645b 100644
          }
 
 diff --git a/app/src/main/java/com/hmdm/launcher/service/PushLongPollingService.java b/app/src/main/java/com/hmdm/launcher/service/PushLongPollingService.java
-index 3c5cf8c..2a1acde 100644
+index 3c5cf8c..6edf441 100644
 --- a/app/src/main/java/com/hmdm/launcher/service/PushLongPollingService.java
 +++ b/app/src/main/java/com/hmdm/launcher/service/PushLongPollingService.java
 @@ -115,7 +115,7 @@ public class PushLongPollingService extends Service {
@@ -1357,11 +1730,21 @@ index 3c5cf8c..2a1acde 100644
          } catch (Exception e) {
          }
 
+@@ -150,7 +150,8 @@ public class PushLongPollingService extends Service {
+                                     hasConfigUpdated = true;
+                                     PushNotificationProcessor.process(message, context);
+                                 }
+-                            } else {
++                            } else if (com.hmdm.launcher.mcloud.PushVerifier.allowUnsigned(context, message)) {
++                                // MCloud: a polled push is not signed: with the secret of the device, configUpdated only
+                                 PushNotificationProcessor.process(message, context);
+                             }
+                         }
 diff --git a/app/src/main/java/com/hmdm/launcher/task/GetServerConfigTask.java b/app/src/main/java/com/hmdm/launcher/task/GetServerConfigTask.java
-index f778868..654a664 100644
+index f778868..2a4b9d4 100644
 --- a/app/src/main/java/com/hmdm/launcher/task/GetServerConfigTask.java
 +++ b/app/src/main/java/com/hmdm/launcher/task/GetServerConfigTask.java
-@@ -94,7 +94,7 @@ public class GetServerConfigTask extends AsyncTask< Void, Integer, Integer > {
+@@ -94,19 +94,21 @@ public class GetServerConfigTask extends AsyncTask< Void, Integer, Integer > {
          String deviceId = settingsHelper.getDeviceId();
          String signature = "";
          try {
@@ -1370,21 +1753,46 @@ index f778868..654a664 100644
          } catch (Exception e) {
          }
 
-@@ -249,7 +249,7 @@ public class GetServerConfigTask extends AsyncTask< Void, Integer, Integer > {
+         isDeviceNotFound = false;
+         try {
+             ServerConfig serverConfig = null;
++            // MCloud: with the secret of the device the configuration is always checked (signed by mcloud-mdm)
++            boolean checkSignature = BuildConfig.CHECK_SIGNATURE || com.hmdm.launcher.mcloud.DeviceAuth.deviceMode();
+             if (enrollOptions == null) {
+-                serverConfig = BuildConfig.CHECK_SIGNATURE ?
++                serverConfig = checkSignature ?
+                         getServerConfigSecure(deviceId, signature) :
+                         getServerConfigPlain(deviceId, signature);
+             } else {
+-                serverConfig = BuildConfig.CHECK_SIGNATURE ?
++                serverConfig = checkSignature ?
+                         enrollSecure(deviceId, enrollOptions, signature) :
+                         enrollPlain(deviceId, enrollOptions, signature);
+             }
+@@ -249,7 +251,7 @@ public class GetServerConfigTask extends AsyncTask< Void, Integer, Integer > {
                  return null;
              }
              String serverData = serverResponse.substring(pos + dataMarker.length(), serverResponse.length() - 1);
 -            String calculatedSignature = CryptoHelper.getSHA1String(BuildConfig.REQUEST_SIGNATURE + serverData.replaceAll("\\s", ""));
-+            String calculatedSignature = CryptoHelper.getSHA1String(com.hmdm.launcher.mcloud.Secret.value() + serverData.replaceAll("\\s", ""));
++            String calculatedSignature = com.hmdm.launcher.mcloud.DeviceAuth.configSignature(deviceId, serverData.replaceAll("\\s", ""));
              if (!calculatedSignature.equalsIgnoreCase(serverSignature)) {
                  errorText = "Server signature " + serverSignature + " doesn't match calculated signature " + calculatedSignature + ", dropping response";
                  Log.e(Const.LOG_TAG, errorText);
-@@ -355,7 +355,7 @@ public class GetServerConfigTask extends AsyncTask< Void, Integer, Integer > {
+@@ -342,6 +344,8 @@ public class GetServerConfigTask extends AsyncTask< Void, Integer, Integer > {
+                 errorText = "Missing " + Const.HEADER_RESPONSE_SIGNATURE + " flag, dropping response";
+                 Log.e(Const.LOG_TAG, errorText);
+                 buildTaskErrorTextSecure(response, serverResponse);
++                // MCloud: an unsigned configuration is dropped here too
++                return null;
+             }
+
+             // We need to extract data from the response body
+@@ -355,7 +359,7 @@ public class GetServerConfigTask extends AsyncTask< Void, Integer, Integer > {
                  return null;
              }
              String serverData = serverResponse.substring(pos + dataMarker.length(), serverResponse.length() - 1);
 -            String calculatedSignature = CryptoHelper.getSHA1String(BuildConfig.REQUEST_SIGNATURE + serverData.replaceAll("\\s", ""));
-+            String calculatedSignature = CryptoHelper.getSHA1String(com.hmdm.launcher.mcloud.Secret.value() + serverData.replaceAll("\\s", ""));
++            String calculatedSignature = com.hmdm.launcher.mcloud.DeviceAuth.configSignature(deviceId, serverData.replaceAll("\\s", ""));
              if (!calculatedSignature.equalsIgnoreCase(serverSignature)) {
                  errorText = "Server signature " + serverSignature + " doesn't match calculated signature " + calculatedSignature + ", dropping response";
                  Log.e(Const.LOG_TAG, errorText);
@@ -1435,10 +1843,19 @@ index 3cf4d12..bb31750 100644
 
          if (preferences.getInt(Const.PREFERENCES_DISABLE_LOCATION, Const.PREFERENCES_OFF) == Const.PREFERENCES_ON) {
 diff --git a/app/src/main/java/com/hmdm/launcher/util/InstallUtils.java b/app/src/main/java/com/hmdm/launcher/util/InstallUtils.java
-index fd9a389..49737fa 100644
+index fd9a389..4e981a8 100644
 --- a/app/src/main/java/com/hmdm/launcher/util/InstallUtils.java
 +++ b/app/src/main/java/com/hmdm/launcher/util/InstallUtils.java
-@@ -420,7 +420,7 @@ public class InstallUtils {
+@@ -372,6 +372,8 @@ public class InstallUtils {
+             if (signature != null) {
+                 connection.setRequestProperty("X-Request-Signature", signature);
+             }
++            // MCloud: the signature of the secret of the device (the gateway of mcloud-mdm)
++            com.hmdm.launcher.mcloud.DeviceAuth.sign(context, connection, url);
+             connection.connect();
+
+             if (connection.getResponseCode() != 200) {
+@@ -420,7 +422,7 @@ public class InstallUtils {
          String filepath = strUrl.substring(index);
 
          try {
@@ -1447,7 +1864,7 @@ index fd9a389..49737fa 100644
          } catch (Exception e) {
          }
          return null;
-@@ -478,6 +478,8 @@ public class InstallUtils {
+@@ -478,6 +480,8 @@ public class InstallUtils {
 
      public static IntentSender createIntentSender(Context context, int sessionId, String packageName) {
          Intent intent = new Intent(Const.ACTION_INSTALL_COMPLETE);
@@ -1457,22 +1874,62 @@ index fd9a389..49737fa 100644
              intent.putExtra(Const.PACKAGE_NAME, packageName);
          }
 diff --git a/app/src/main/java/com/hmdm/launcher/util/PushNotificationMqttWrapper.java b/app/src/main/java/com/hmdm/launcher/util/PushNotificationMqttWrapper.java
-index a3f58c1..d0f2d47 100644
+index a3f58c1..845624d 100644
 --- a/app/src/main/java/com/hmdm/launcher/util/PushNotificationMqttWrapper.java
 +++ b/app/src/main/java/com/hmdm/launcher/util/PushNotificationMqttWrapper.java
-@@ -111,8 +111,10 @@ public class PushNotificationMqttWrapper {
+@@ -39,6 +39,7 @@ import androidx.work.WorkerParameters;
+ import com.hmdm.launcher.BuildConfig;
+ import com.hmdm.launcher.Const;
+ import com.hmdm.launcher.helper.CryptoHelper;
++import com.hmdm.launcher.helper.SettingsHelper;
+ import com.hmdm.launcher.json.PushMessageJson;
+ import com.hmdm.launcher.json.ServerConfig;
+ import com.hmdm.launcher.worker.PushNotificationProcessor;
+@@ -110,9 +111,12 @@ public class PushNotificationMqttWrapper {
+             connectOptions.setPingType(MqttAndroidConnectOptions.PING_ALARM);
              connectOptions.setKeepAliveInterval(keepaliveTime);
          }
-         connectOptions.setUserName("hmdm");
+-        connectOptions.setUserName("hmdm");
 -        connectOptions.setPassword(CryptoHelper.getSHA1String("hmdm" + BuildConfig.REQUEST_SIGNATURE).toCharArray());
 -        String serverUri = "tcp://" + host + ":" + port;
-+        connectOptions.setPassword(CryptoHelper.getSHA1String("hmdm" + com.hmdm.launcher.mcloud.Secret.value()).toCharArray());
++        // MCloud: the user mcloud with the secret of the device (the MQTT proxy of mcloud-mdm), else hmdm
++        connectOptions.setUserName(com.hmdm.launcher.mcloud.DeviceAuth.mqttUser());
++        connectOptions.setPassword(com.hmdm.launcher.mcloud.DeviceAuth.mqttPassword(deviceId).toCharArray());
 +        // MCloud: ssl:// for an https server, the port of the setup
 +        com.hmdm.launcher.mcloud.Mqtt.configure(context, connectOptions);
 +        String serverUri = com.hmdm.launcher.mcloud.Mqtt.uri(context, host, port);
 
          if (client != null) {
              // Here we go after reconnection.
+@@ -227,7 +231,13 @@ public class PushNotificationMqttWrapper {
+                 @Override
+                 public void run() {
+                     try {
+-                        JSONObject obj = new JSONObject(new String(message.getPayload()));
++                        // MCloud: with the secret of the device a push is taken only signed and new
++                        String payload = com.hmdm.launcher.mcloud.PushVerifier.open(context,
++                                SettingsHelper.getInstance(context).getDeviceId(), new String(message.getPayload()));
++                        if (payload == null) {
++                            return;
++                        }
++                        JSONObject obj = new JSONObject(payload);
+                         String messageType = obj.getString("messageType");
+                         PushMessageJson msg = new PushMessageJson(messageType, obj.optJSONObject("payload"));
+                         PushNotificationProcessor.process(msg, context);
+@@ -272,6 +282,13 @@ public class PushNotificationMqttWrapper {
+         }
+     }
+
++    /** MCloud: disconnects a client that was connected (a new setup), nothing otherwise. */
++    public void disconnectIfConnected(Context context) {
++        if (client != null) {
++            disconnect(context);
++        }
++    }
++
+     public void disconnect(Context context) {
+         try {
+             cancelReconnectionAfterFailure(context);
 diff --git a/app/src/main/java/com/hmdm/launcher/util/Utils.java b/app/src/main/java/com/hmdm/launcher/util/Utils.java
 index 5b16ee4..581dbe6 100644
 --- a/app/src/main/java/com/hmdm/launcher/util/Utils.java
@@ -1538,7 +1995,7 @@ index a075f23..cf3ea8b 100644
      }
 
 diff --git a/app/src/main/java/com/hmdm/launcher/worker/PushNotificationWorker.java b/app/src/main/java/com/hmdm/launcher/worker/PushNotificationWorker.java
-index 13b1da3..3ac11e8 100644
+index 13b1da3..dbd9ee5 100644
 --- a/app/src/main/java/com/hmdm/launcher/worker/PushNotificationWorker.java
 +++ b/app/src/main/java/com/hmdm/launcher/worker/PushNotificationWorker.java
 @@ -121,7 +121,7 @@ public class PushNotificationWorker extends Worker {
@@ -1550,6 +2007,18 @@ index 13b1da3..3ac11e8 100644
          } catch (Exception e) {
          }
 
+@@ -151,7 +151,10 @@ public class PushNotificationWorker extends Worker {
+                         }
+                     }
+                     for (Map.Entry<String, PushMessage> entry : filteredMessages.entrySet()) {
+-                        PushNotificationProcessor.process(entry.getValue(), context);
++                        // MCloud: a polled push is not signed: with the secret of the device, configUpdated only
++                        if (com.hmdm.launcher.mcloud.PushVerifier.allowUnsigned(context, entry.getValue())) {
++                            PushNotificationProcessor.process(entry.getValue(), context);
++                        }
+                     }
+                     return Result.success();
+                 } else {
 diff --git a/app/src/main/res/xml/network_security_config.xml b/app/src/main/res/xml/network_security_config.xml
 index 7d50fce..25794c1 100644
 --- a/app/src/main/res/xml/network_security_config.xml
