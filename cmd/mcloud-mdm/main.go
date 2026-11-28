@@ -4,13 +4,16 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -19,10 +22,13 @@ import (
 	"time"
 
 	"github.com/zebrunner/mcloud-mdm/internal/admin"
+	"github.com/zebrunner/mcloud-mdm/internal/agentauth"
 	"github.com/zebrunner/mcloud-mdm/internal/android"
 	"github.com/zebrunner/mcloud-mdm/internal/config"
 	"github.com/zebrunner/mcloud-mdm/internal/device"
+	"github.com/zebrunner/mcloud-mdm/internal/gateway"
 	"github.com/zebrunner/mcloud-mdm/internal/headwind"
+	"github.com/zebrunner/mcloud-mdm/internal/mqttproxy"
 	"github.com/zebrunner/mcloud-mdm/internal/nanohub"
 	"github.com/zebrunner/mcloud-mdm/internal/scep"
 	"github.com/zebrunner/mcloud-mdm/internal/state"
@@ -41,6 +47,8 @@ func banner(service, ver string, facts ...string) string {
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "check the health endpoint of the device listener and exit (the HEALTHCHECK of the image)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	androidAgents := flag.Bool("android-agents", false, "print how the Android agents authenticate (the running "+
+		"service, its admin listener) and exit: the doctor of MCloud")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
@@ -49,6 +57,9 @@ func main() {
 	cfg, err := config.Load(os.Getenv)
 	if *healthcheck {
 		os.Exit(check(cfg))
+	}
+	if *androidAgents {
+		os.Exit(printAgents(cfg, os.Stdout))
 	}
 	if err != nil {
 		log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -85,6 +96,46 @@ func check(cfg *config.Config) int {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return 1
+	}
+	return 0
+}
+
+// printAgents prints the summary of the Android agents of the running service (GET /api/android/agents of its admin
+// listener): the first line counts them by secret, the next ones list the agents to enroll again
+func printAgents(cfg *config.Config, w io.Writer) int {
+	if cfg == nil || cfg.AdminToken == "" {
+		fmt.Fprintln(w, "android agents: no configuration (MDM_ADMIN_TOKEN)")
+		return 1
+	}
+	_, port, err := net.SplitHostPort(cfg.AdminListen)
+	if err != nil {
+		fmt.Fprintln(w, "android agents: MDM_ADMIN_LISTEN", err)
+		return 1
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/api/android/agents", nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.AdminToken)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		fmt.Fprintln(w, "android agents: mcloud-mdm does not answer:", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	var sum admin.AgentsSummary
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&sum) != nil {
+		fmt.Fprintln(w, "android agents: not read, HTTP", resp.StatusCode)
+		return 1
+	}
+	key, shared := "MDM_ANDROID_DEVICE_KEY set", "the shared secret allowed"
+	if !sum.DeviceKey {
+		key = "no MDM_ANDROID_DEVICE_KEY"
+	}
+	if !sum.SharedAllowed {
+		shared = "the shared secret refused"
+	}
+	fmt.Fprintf(w, "android agents: %d device secret, %d previous device key, %d shared secret, %d not seen (%s, %s)\n",
+		sum.Counts["device"], sum.Counts["device-previous"], sum.Counts["shared"], sum.Counts["unknown"], key, shared)
+	for _, d := range sum.NeedSetup {
+		fmt.Fprintf(w, "%s %s agent=%s seen=%s\n", d.Serial, d.Auth, d.Agent, d.AuthSeenAt)
 	}
 	return 0
 }
@@ -155,6 +206,11 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		if err := mgr.HW.Ping(); err != nil {
 			log.Warn("Headwind MDM does not answer yet", "url", cfg.HeadwindURL, "err", err)
 		}
+		closeProxy, err := agents(ctx, cfg, mgr, dev, log)
+		if err != nil {
+			return err
+		}
+		defer closeProxy()
 	}
 
 	servers := []*http.Server{
@@ -182,6 +238,67 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		_ = srv.Shutdown(shutdown)
 	}
 	return err
+}
+
+// agents sets up the secrets of the Android agents (README.md#per-device-secrets): the gateway of their requests on
+// the device listener and the MQTT proxy; it returns the function that closes the proxy
+func agents(ctx context.Context, cfg *config.Config, mgr *android.Manager, dev *device.Server, log *slog.Logger) (func(), error) {
+	keys := &agentauth.Keys{Device: cfg.AndroidDeviceKey, Previous: cfg.AndroidDeviceKeyPrevious, Shared: cfg.HeadwindSecret,
+		SharedAllowed: !cfg.AndroidSharedOff}
+	registry, err := agentauth.OpenRegistry(agentauth.RegistryPath(cfg.DataDir))
+	if err != nil {
+		return nil, fmt.Errorf("the registry of the Android agents: %w", err)
+	}
+	seq, err := agentauth.OpenSequence(agentauth.SequencePath(cfg.DataDir))
+	if err != nil {
+		return nil, fmt.Errorf("the push numbers of the Android agents: %w", err)
+	}
+	known := gateway.KnownFromHeadwind(func() ([]string, error) {
+		list, err := mgr.HW.Devices()
+		numbers := make([]string, 0, len(list))
+		for _, d := range list {
+			numbers = append(numbers, d.Number)
+		}
+		return numbers, err
+	})
+	mgr.Keys, mgr.Agents, mgr.Known = keys, registry, known
+	upstream, err := url.Parse(cfg.HeadwindURL)
+	if err != nil {
+		return nil, err
+	}
+	prefix := ""
+	if u, err := url.Parse(cfg.HeadwindPublicURL); err == nil {
+		prefix = strings.TrimRight(u.Path, "/")
+	}
+	gw := &gateway.Gateway{Upstream: upstream, Prefix: prefix, Keys: keys, Registry: registry, Known: known,
+		Log: log.With("unit", "gateway")}
+	gw.Init()
+	dev.Gateway, dev.GatewayPrefix = gw, prefix
+	switch {
+	case keys.Enabled() && keys.SharedAllowed:
+		log.Info("MDM_ANDROID_DEVICE_KEY: the agents 6.40.2-mcloud+ get the secret of their device at their setup, the "+
+			"others keep the shared secret (MDM_ANDROID_SHARED_SECRET_ALLOWED=true)", "previous_key", keys.Previous != "")
+	case keys.Enabled():
+		log.Info("MDM_ANDROID_SHARED_SECRET_ALLOWED=false: every agent needs the secret of its device", "previous_key", keys.Previous != "")
+	default:
+		log.Warn("MDM_ANDROID_DEVICE_KEY is not set: every Android agent has the shared secret of Headwind MDM")
+	}
+	if cfg.AndroidMQTTListen == "" {
+		return func() {}, nil
+	}
+	l, err := net.Listen("tcp", cfg.AndroidMQTTListen)
+	if err != nil {
+		return nil, fmt.Errorf("MDM_ANDROID_MQTT_LISTEN: %w", err)
+	}
+	proxy := &mqttproxy.Proxy{Broker: cfg.HeadwindMQTTBroker, Keys: keys, Registry: registry, Sequence: seq, Known: known,
+		Log: log.With("unit", "mqtt")}
+	go func() {
+		if err := proxy.Serve(l); err != nil && ctx.Err() == nil {
+			log.Error("the MQTT proxy of the agents stopped", "err", err)
+		}
+	}()
+	log.Info("the MQTT proxy of the agents", "listen", cfg.AndroidMQTTListen, "broker", cfg.HeadwindMQTTBroker)
+	return func() { _ = l.Close() }, nil
 }
 
 // nodeSyncInterval: how often the revocations of the nodes of STF are read
