@@ -28,8 +28,9 @@ func (s *Server) androidView(w http.ResponseWriter, _ *http.Request) {
 	reply(w, http.StatusOK, view)
 }
 
-// AgentsSummary is how the Android agents authenticate (GET /api/android/agents, mcloud-mdm -android-agents): the
-// counts by mode and the agents still without the secret of their device.
+// AgentsSummary is how the Android agents of the farm (their configuration mcloud-<serial>) authenticate (GET
+// /api/android/agents, mcloud-mdm -android-agents): the counts by mode and the agents still without the secret of
+// their device.
 type AgentsSummary struct {
 	DeviceKey     bool             `json:"device_key"`
 	SharedAllowed bool             `json:"shared_allowed"`
@@ -50,6 +51,11 @@ func (s *Server) androidAgents(w http.ResponseWriter, _ *http.Request) {
 	out := AgentsSummary{DeviceKey: s.Config.AndroidDeviceKey != "", SharedAllowed: !s.Config.AndroidSharedOff,
 		Counts: map[string]int{}, NeedSetup: []android.Device{}}
 	for _, d := range devices {
+		// the devices of the farm only: a device of Headwind MDM without the configuration of mcloud-mdm (e.g. its
+		// sample device) is no agent of MCloud
+		if d.Unmanaged {
+			continue
+		}
 		out.Counts[d.Auth]++
 		if d.Auth != "device" {
 			out.NeedSetup = append(out.NeedSetup, d)
