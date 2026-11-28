@@ -1,0 +1,76 @@
+---
+# The stack of tests/android_e2e.sh: mcloud-mdm (its gateway and MQTT proxy), Headwind MDM with PostgreSQL and the
+# setup of its admin, and nginx with TLS in front (the part of stf-proxy and mcloud-mdm-mqtt of MCloud). The device
+# reaches the host on E2E_HOST (10.0.2.2: the host of an Android emulator); the secrets come from secrets.env of the
+# test, the certificate from ssl/.
+name: mcloud-mdm-e2e
+services:
+  mcloud-mdm:
+    image: ${IMAGE:-mcloud-mdm:test}
+    env_file: [secrets.env]
+    environment:
+      - MDM_PUBLIC_URL=https://${E2E_HOST}:8443
+      - NANOHUB_URL=http://127.0.0.1:9
+      - HMDM_URL=http://hmdm:8080
+      - HMDM_MQTT_PORT=31443
+      - HMDM_TLS_PIN=${HMDM_TLS_PIN}
+      - MDM_ANDROID_SHARED_SECRET_ALLOWED=${SHARED_ALLOWED:-true}
+    volumes:
+      - ./android:/android:ro
+    ports:
+      - "127.0.0.1:19101:8081"
+  hmdm:
+    image: headwindmdm/hmdm:0.1.9
+    platform: linux/amd64
+    entrypoint: ["/bin/sh", "/hmdm-entrypoint.sh"]
+    env_file: [secrets.env]
+    environment:
+      - SQL_HOST=postgres
+      - SQL_BASE=hmdm
+      - SQL_USER=hmdm
+      - PROTOCOL=http
+      - BASE_DOMAIN=hmdm
+      - HMDM_PUBLIC_URL=https://${E2E_HOST}:8443/hmdm
+      - ADMIN_EMAIL=admin@mcloud-mdm.local
+      - HMDM_VARIANT=os
+      - HMDM_URL=https://h-mdm.com/files/hmdm-5.41.1-os.war
+      - CLIENT_VERSION=6.40
+    volumes:
+      - ./hmdm-entrypoint.sh:/hmdm-entrypoint.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+  postgres:
+    image: postgres:16-alpine
+    env_file: [secrets.env]
+    environment:
+      - POSTGRES_USER=hmdm
+      - POSTGRES_DB=hmdm
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "hmdm"]
+      interval: 5s
+      retries: 30
+  hmdm-init:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/hmdm-init.sh"]
+    env_file: [secrets.env]
+    environment:
+      - PGHOST=postgres
+      - PGUSER=hmdm
+      - PGDATABASE=hmdm
+      - HMDM_PUBLIC_URL=https://${E2E_HOST}:8443/hmdm
+      - HMDM_INTERNAL_URL=http://hmdm:8080
+    volumes:
+      - ./hmdm-init.sh:/hmdm-init.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+  proxy:
+    image: nginx:1.29-alpine
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+    ports:
+      - "8443:8443"
+      - "31443:31443"

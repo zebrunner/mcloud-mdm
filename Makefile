@@ -35,7 +35,7 @@ PLATFORMS ?= linux/amd64,linux/arm64
 PUSH_OUTPUT ?= --tag $(IMAGE_REPO):$(VERSION) --push
 PUSH_CACHE ?=
 
-.PHONY: help check lint test docker build push binary agent
+.PHONY: help check lint test docker build push binary agent android-e2e
 
 check: ## everything below but build and push, as CI runs it; every step runs, the failed ones fail the target
 	@status=0; for target in lint test docker; do $(MAKE) --no-print-directory $$target || status=1; done; exit $$status
@@ -73,3 +73,8 @@ agent: ## the Android agent bin/mcloud-mdm-agent.apk: make agent AGENT_KEYSTORE=
 	docker buildx build --platform linux/amd64 --progress=plain --no-cache-filter sign \
 	  --secret id=agent_keystore,src=$(AGENT_KEYSTORE) --secret id=agent_keystore_password,env=AGENT_KEYSTORE_PASSWORD \
 	  --output type=local,dest=bin android/agent
+
+# The end-to-end test of the agent on the adb device of this machine (an emulator, never a device of a farm), with the
+# APK of make agent (a test key) and the image: tests/android_e2e.sh; CI runs it on an emulator (android-e2e.yml)
+android-e2e: ## the agent of bin/ on an Android emulator against Headwind MDM and mcloud-mdm in docker
+	tests/android_e2e.sh
