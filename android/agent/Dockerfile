@@ -2,11 +2,14 @@
 # The Android agent of mcloud-mdm: the launcher of Headwind MDM (hmdm-android, Apache-2.0) with hmdm-android.patch,
 # built and signed; the result is an APK, not an image: `make agent` (README.md#android). linux/amd64 only: Google
 # publishes aapt2 for linux x86_64 only.
-FROM eclipse-temurin:21-jdk-jammy AS build
+FROM eclipse-temurin:21-jdk-jammy@sha256:b2711c65970c1227197c29c46e669bfdbb137524e9da0e664703a140ec25a040 AS build
 
 ARG HMDM_ANDROID_COMMIT=75eff13e7e3faf2fbe0c4d22f42d24da2a139f69
 ARG CMDLINE_TOOLS=16111833
 ARG CMDLINE_TOOLS_SHA256=0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8
+# the Gradle of the wrapper of HMDM_ANDROID_COMMIT (gradle-8.13-bin.zip), the sum of services.gradle.org: the wrapper
+# checks the download with it (distributionSha256Sum), another Gradle fails the build
+ARG GRADLE_SHA256=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78
 ENV ANDROID_HOME=/opt/android-sdk
 ENV PATH=/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/build-tools/35.0.0:${PATH}
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -29,7 +32,8 @@ RUN curl -fsSL -o /tmp/tools.zip \
 WORKDIR /src
 RUN git init -q . \
     && git fetch -q --depth 1 https://github.com/h-mdm/hmdm-android.git "${HMDM_ANDROID_COMMIT}" \
-    && git checkout -q FETCH_HEAD
+    && git checkout -q FETCH_HEAD \
+    && echo "distributionSha256Sum=${GRADLE_SHA256}" >> gradle/wrapper/gradle-wrapper.properties
 COPY hmdm-android.patch /tmp/
 RUN --mount=type=cache,target=/root/.gradle \
     git apply /tmp/hmdm-android.patch \
