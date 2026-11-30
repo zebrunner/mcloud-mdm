@@ -90,7 +90,15 @@ func (s *Server) androidPreset(w http.ResponseWriter, _ *http.Request, body map[
 		return
 	}
 	on, _ := body["on"].(bool)
-	if err := s.Android.SetPreset(str(body, "serial"), str(body, "name"), on); err != nil {
+	params := map[string]string{}
+	if raw, ok := body["params"].(map[string]any); ok {
+		for k, v := range raw {
+			if x, ok := v.(string); ok {
+				params[k] = x
+			}
+		}
+	}
+	if err := s.Android.SetPreset(str(body, "serial"), str(body, "name"), on, params); err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
