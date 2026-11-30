@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
@@ -66,6 +67,19 @@ type Config struct {
 	// EnforceNodeBinding: the node calls (/mdm/enroll, /android/release, ...) act only on the devices STF binds to the
 	// node the proxy names (X-MCloud-Node); it needs STFURL
 	EnforceNodeBinding bool
+	// AndroidDeviceKey derives the secret of every Android agent from its serial (HMAC-SHA256): the setup of an agent
+	// 6.40.2-mcloud+ gets the secret of its device, the gateway and the MQTT proxy check it; empty: the shared secret
+	// for every agent. AndroidDeviceKeyPrevious is the key before a rotation: its secrets are still accepted.
+	AndroidDeviceKey         string
+	AndroidDeviceKeyPrevious string
+	// AndroidSharedOff (MDM_ANDROID_SHARED_SECRET_ALLOWED=false): the agents may not use the shared secret
+	// (HMDM_SHARED_SECRET) any more, once every agent has its own one: the setups carry no shared secret, the gateway
+	// and the MQTT proxy refuse it
+	AndroidSharedOff bool
+	// AndroidMQTTListen is the MQTT proxy of the agents (plain, the TLS of the proxy of MCloud in front)
+	AndroidMQTTListen string
+	// HeadwindMQTTBroker is the MQTT broker of Headwind MDM (host:port) the MQTT proxy connects to
+	HeadwindMQTTBroker string
 }
 
 var headwindPath = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)?$`)
@@ -119,6 +133,11 @@ func Load(getenv func(string) string) (*Config, error) {
 		AgentAPK:          get("MDM_ANDROID_AGENT_APK", "/android/mcloud-mdm-agent.apk"),
 		STFURL:            strings.TrimRight(get("MDM_STF_URL", ""), "/"),
 		STFToken:          get("MDM_STF_TOKEN", ""),
+
+		AndroidDeviceKey:         get("MDM_ANDROID_DEVICE_KEY", ""),
+		AndroidDeviceKeyPrevious: get("MDM_ANDROID_DEVICE_KEY_PREVIOUS", ""),
+		AndroidMQTTListen:        get("MDM_ANDROID_MQTT_LISTEN", ":1883"),
+		HeadwindMQTTBroker:       get("HMDM_MQTT_BROKER", ""),
 	}
 	switch v := get("MDM_ANDROID_LEGACY_SETUP", "true"); v {
 	case "true":
@@ -126,6 +145,26 @@ func Load(getenv func(string) string) (*Config, error) {
 	case "false":
 	default:
 		errs = append(errs, fmt.Errorf("MDM_ANDROID_LEGACY_SETUP %q: true or false", v))
+	}
+	switch v := get("MDM_ANDROID_SHARED_SECRET_ALLOWED", "true"); v {
+	case "true":
+	case "false":
+		c.AndroidSharedOff = true
+		if c.AndroidDeviceKey == "" {
+			errs = append(errs, errors.New("MDM_ANDROID_SHARED_SECRET_ALLOWED=false needs MDM_ANDROID_DEVICE_KEY: the agents need a secret"))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("MDM_ANDROID_SHARED_SECRET_ALLOWED %q: true or false", v))
+	}
+	for _, k := range [][2]string{{"MDM_ANDROID_DEVICE_KEY", c.AndroidDeviceKey},
+		{"MDM_ANDROID_DEVICE_KEY_PREVIOUS", c.AndroidDeviceKeyPrevious}} {
+		name, key := k[0], k[1]
+		if key != "" && (len(key) < 32 || strings.ContainsAny(key, " \t")) {
+			errs = append(errs, fmt.Errorf("%s: a secret of 32+ characters without spaces (e.g. openssl rand -hex 32)", name))
+		}
+	}
+	if c.AndroidDeviceKeyPrevious != "" && (c.AndroidDeviceKey == "" || c.AndroidDeviceKeyPrevious == c.AndroidDeviceKey) {
+		errs = append(errs, errors.New("MDM_ANDROID_DEVICE_KEY_PREVIOUS: the key before MDM_ANDROID_DEVICE_KEY, another one"))
 	}
 	switch v := get("MDM_ENFORCE_NODE_BINDING", "false"); v {
 	case "true":
@@ -201,6 +240,19 @@ func Load(getenv func(string) string) (*Config, error) {
 		if c.HeadwindTLSPins != "" && !validPins(c.HeadwindTLSPins) {
 			errs = append(errs, fmt.Errorf("HMDM_TLS_PIN %q: 1 to 4 pins separated by commas, each the base64 of the SHA-256 "+
 				"of the public key of the certificate (MCLOUD_TLS_PIN of mcloud-agent)", c.HeadwindTLSPins))
+		}
+		if c.HeadwindMQTTBroker == "" {
+			if u, err := url.Parse(c.HeadwindURL); err == nil && u.Hostname() != "" {
+				c.HeadwindMQTTBroker = net.JoinHostPort(u.Hostname(), "31000")
+			}
+		}
+		if _, port, err := net.SplitHostPort(c.HeadwindMQTTBroker); err != nil || port == "" {
+			errs = append(errs, fmt.Errorf("HMDM_MQTT_BROKER %q: host:port of the MQTT broker of Headwind MDM", c.HeadwindMQTTBroker))
+		}
+		if c.AndroidMQTTListen != "" {
+			if _, _, err := net.SplitHostPort(c.AndroidMQTTListen); err != nil {
+				errs = append(errs, fmt.Errorf("MDM_ANDROID_MQTT_LISTEN %q: [host]:port of the MQTT proxy of the agents", c.AndroidMQTTListen))
+			}
 		}
 		if len(c.HeadwindSecret) < 16 || strings.ContainsAny(c.HeadwindSecret, ": ") {
 			errs = append(errs, errors.New("HMDM_SHARED_SECRET: the SHARED_SECRET of Headwind MDM, 16+ characters without colons or spaces"))

@@ -31,9 +31,13 @@ curl -fsS "${curl_opts[@]}" -o "$apk" "${MDM_URL%/}/android/agent.apk"
 answer="$(curl -fsS "${curl_opts[@]}" -H "Authorization: Bearer ${MDM_ENROLL_TOKEN}" -G \
   --data-urlencode "serial=${serial}" --data-urlencode "name=${name}" --data-urlencode "format=shell" \
   --data-urlencode "staged=1" "${MDM_URL%/}/android/enroll")"
+# staged_device= and command_device= carry the secret of the device (an agent with the feature device, 6.40.2-mcloud+,
+# and a server with MDM_ANDROID_DEVICE_KEY), staged= and command= the shared secret (while the server allows it)
+staged_device="$(sed -n 's/^staged_device=//p' <<< "$answer")"
+configure_device="$(sed -n 's/^command_device=//p' <<< "$answer")"
 staged="$(sed -n 's/^staged=//p' <<< "$answer")"
 configure="$(sed -n 's/^command=//p' <<< "$answer")"
-if [[ -z "$staged" && -z "$configure" ]]; then
+if [[ -z "$staged_device" && -z "$configure_device" && -z "$staged" && -z "$configure" ]]; then
   configure="$(head -n 1 <<< "$answer")"
 fi
 
@@ -53,17 +57,33 @@ else
 fi
 # the staged form (an agent with the feature staged, Android 9+): the setup goes on the stdin of content write (printf
 # is a builtin), the call has no argument: the secret is in no command line on the device, where every process of
-# the shell uid reads them; else the argument form
+# the shell uid reads them; else the argument form. The secret of the device for an agent with the feature device.
 sdk="$(adb_s shell getprop ro.build.version.sdk | tr -dc '0-9')"
 features="$(adb_s shell content call --uri "content://${agent}.mcloud" --method status | tr -d '\r')"
-if [[ -n "$staged" && "${sdk:-0}" -ge 28 && "$features" =~ features=[a-z,]*staged ]]; then
+can_stage=""
+if [[ "${sdk:-0}" -ge 28 && "$features" =~ features=[a-z,]*staged ]]; then
+  can_stage=1
+fi
+if [[ ! "$features" =~ features=[a-z,]*device ]]; then
+  staged_device=""
+  configure_device=""
+fi
+if [[ -n "$staged_device" && -n "$can_stage" ]]; then
+  echo "enroll: the setup with the secret of the device"
+  printf '%s' "$staged_device" | adb_s shell content write --uri "content://${agent}.mcloud/setup"
+  result="$(adb_s shell content call --uri "content://${agent}.mcloud" --method setup)"
+elif [[ -n "$configure_device" ]]; then
+  echo "enroll: the setup with the secret of the device in its arguments (no content write before Android 9)"
+  result="$(adb_s shell "$configure_device")"
+elif [[ -n "$staged" && -n "$can_stage" ]]; then
   printf '%s' "$staged" | adb_s shell content write --uri "content://${agent}.mcloud/setup"
   result="$(adb_s shell content call --uri "content://${agent}.mcloud" --method setup)"
 elif [[ -n "$configure" ]]; then
   echo "enroll: no staged setup (a new agent and server, Android 9+): the setup has the secret in its arguments"
   result="$(adb_s shell "$configure")"
 else
-  echo "enroll: the agent has no staged setup (a new agent, Android 9+) and the server allows no other" >&2
+  echo "enroll: the server allows no setup this agent takes (the secret of the device needs the agent 6.40.2-mcloud+:" \
+    "MDM_ANDROID_SHARED_SECRET_ALLOWED=false; the staged form a new agent and Android 9+: MDM_ANDROID_LEGACY_SETUP=false)" >&2
   exit 1
 fi
 if [[ "$result" != *"Result: Bundle["* ]]; then

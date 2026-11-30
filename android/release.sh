@@ -23,22 +23,40 @@ adb_s() { "${adb_cmd[@]}" -s "$serial" "$@"; }
 
 answer="$(curl -fsS "${curl_opts[@]}" -H "Authorization: Bearer ${MDM_ENROLL_TOKEN}" -G \
   --data-urlencode "serial=${serial}" --data-urlencode "staged=1" "${MDM_URL%/}/android/release")"
+# staged_device= and command_device=: the tokens of an agent with the feature device (its secret, the shared one);
+# staged= and command=: the shared secret
+staged_device="$(sed -n 's/^staged_device=//p' <<< "$answer")"
+release_device="$(sed -n 's/^command_device=//p' <<< "$answer")"
 staged="$(sed -n 's/^staged=//p' <<< "$answer")"
 release="$(sed -n 's/^command=//p' <<< "$answer")"
-if [[ -z "$staged" && -z "$release" ]]; then
+if [[ -z "$staged_device" && -z "$release_device" && -z "$staged" && -z "$release" ]]; then
   release="$(head -n 1 <<< "$answer")"
 fi
 # the staged form (an agent with the feature staged, Android 9+): the token on the stdin of content write, never in
 # a command line on the device; else the argument form
 sdk="$(adb_s shell getprop ro.build.version.sdk | tr -dc '0-9')"
 features="$(adb_s shell content call --uri "content://${agent}.mcloud" --method status | tr -d '\r')"
-if [[ -n "$staged" && "${sdk:-0}" -ge 28 && "$features" =~ features=[a-z,]*staged ]]; then
+can_stage=""
+if [[ "${sdk:-0}" -ge 28 && "$features" =~ features=[a-z,]*staged ]]; then
+  can_stage=1
+fi
+if [[ ! "$features" =~ features=[a-z,]*device ]]; then
+  staged_device=""
+  release_device=""
+fi
+if [[ -n "$staged_device" && -n "$can_stage" ]]; then
+  printf '%s' "$staged_device" | adb_s shell content write --uri "content://${agent}.mcloud/release"
+  adb_s shell content call --uri "content://${agent}.mcloud" --method release > /dev/null
+elif [[ -n "$release_device" ]]; then
+  adb_s shell "$release_device" > /dev/null
+elif [[ -n "$staged" && -n "$can_stage" ]]; then
   printf '%s' "$staged" | adb_s shell content write --uri "content://${agent}.mcloud/release"
   adb_s shell content call --uri "content://${agent}.mcloud" --method release > /dev/null
 elif [[ -n "$release" ]]; then
   adb_s shell "$release" > /dev/null
 else
-  echo "release: the agent has no staged release (a new agent, Android 9+) and the server allows no other" >&2
+  echo "release: the server allows no release this agent takes (MDM_ANDROID_SHARED_SECRET_ALLOWED=false needs the" \
+    "agent 6.40.2-mcloud+, MDM_ANDROID_LEGACY_SETUP=false a new agent and Android 9+)" >&2
   exit 1
 fi
 if adb_s shell dpm list-owners | grep -q "${agent}/"; then

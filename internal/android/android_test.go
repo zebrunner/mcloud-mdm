@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/zebrunner/mcloud-mdm/internal/agentauth"
 	"github.com/zebrunner/mcloud-mdm/internal/headwind"
 )
 
@@ -195,6 +196,74 @@ func TestEnrollCreatesFarmConfiguration(t *testing.T) {
 	}
 	if f.devices["0X0000000"].Description != "Pixel_3_XL" {
 		t.Errorf("the name is kept: %q", f.devices["0X0000000"].Description)
+	}
+}
+
+func TestEnrollDeviceSecret(t *testing.T) {
+	_, m := setup(t)
+	reg, err := agentauth.OpenRegistry(t.TempDir() + "/agents.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Keys = &agentauth.Keys{Device: "0123456789abcdef0123456789abcdef", Shared: m.Secret, SharedAllowed: true}
+	m.Agents = reg
+	secret := m.Keys.Secret("0X0000000")
+	s, err := m.Enroll("0X0000000", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the agents before the update keep the shared secret, the new ones get the secret of their device and may still
+	// hold the shared one (the legacy token of their first setup with it)
+	if s.Staged == nil || s.Staged.Secret != m.Secret || s.Secret != m.Secret || s.DeviceSecret != secret {
+		t.Errorf("both forms: %+v", s)
+	}
+	st, _ := s.StagedDevice.StagedJSON()
+	if st != `{"baseUrl":"https://hmdm.example.com","deviceId":"0X0000000","secret":"`+secret+`","token":"`+secret+
+		`","auth":"device","legacyToken":"0123456789abcdef"}` {
+		t.Errorf("staged device: %s", st)
+	}
+	if !strings.HasSuffix(s.ConfigureDevice, "--extra secret:s:"+secret+" --extra token:s:"+secret+
+		" --extra auth:s:device --extra legacyToken:s:0123456789abcdef") || !strings.Contains(s.ADB[2], s.ConfigureDevice) {
+		t.Errorf("device command: %s %v", s.ConfigureDevice, s.ADB)
+	}
+	if got := m.StagedReleaseDevice("0X0000000"); got != `{"legacyToken":"0123456789abcdef","token":"`+secret+`"}` {
+		t.Errorf("staged release: %s", got)
+	}
+	if got := m.ReleaseCommandDevice("0X0000000"); got != "content call --uri content://com.hmdm.launcher.mcloud --method release "+
+		"--extra token:s:"+secret+" --extra legacyToken:s:0123456789abcdef" {
+		t.Errorf("release command: %s", got)
+	}
+	// a key rotation: the secret under the previous key is a token too
+	m.Keys.Previous = "fedcba9876543210fedcba9876543210"
+	if s, _ := m.Enroll("0X0000000", "", ""); s.StagedDevice.PreviousToken != m.Keys.PreviousSecret("0X0000000") ||
+		s.StagedDevice.Token != secret {
+		t.Errorf("rotation: %+v", s.StagedDevice)
+	}
+	// MDM_ANDROID_SHARED_SECRET_ALLOWED=false: the shared secret is in no setup
+	m.Keys.SharedAllowed, m.Keys.Previous = false, ""
+	s, _ = m.Enroll("0X0000000", "", "")
+	raw, _ := json.Marshal(s)
+	if strings.Contains(string(raw), "0123456789abcdef\"") || s.Staged != nil || s.Configure != "" || s.Release != "" ||
+		m.StagedRelease() != "" || m.ReleaseCommand() != "" || strings.Contains(m.StagedReleaseDevice("0X0000000"), "legacy") {
+		t.Errorf("the shared secret is off: %s", raw)
+	}
+	// the status shows the secret the agent used
+	devices, err := m.Devices()
+	if err != nil || len(devices) != 1 || devices[0].Auth != "unknown" {
+		t.Errorf("not seen: %+v %v", devices, err)
+	}
+	if err := reg.Seen("0X0000000", agentauth.ModeShared, "mqtt"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := m.Device("0X0000000"); d == nil || d.Auth != "shared" || d.AuthSeenAt == "" {
+		t.Errorf("seen: %+v", d)
+	}
+	// a deleted device starts over: no registry entry
+	if err := m.Delete("0X0000000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reg.Get("0X0000000"); ok {
+		t.Error("the registry keeps a deleted device")
 	}
 }
 

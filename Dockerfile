@@ -45,7 +45,7 @@ LABEL org.opencontainers.image.title="Zebrunner MCloud MDM" \
       org.opencontainers.image.version="${VERSION}"
 
 VOLUME ["/data"]
-EXPOSE 8080 8081
+EXPOSE 8080 8081 1883
 
 ENTRYPOINT ["/opt/zebrunner/mcloud-mdm"]
 

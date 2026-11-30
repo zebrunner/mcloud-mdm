@@ -67,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/android/command", s.browser(s.androidCommand))
 	mux.HandleFunc("POST /api/android/delete", s.browser(s.androidDelete))
 	mux.HandleFunc("GET /api/android/log", s.androidLog)
+	mux.HandleFunc("GET /api/android/agents", s.androidAgents)
 	mux.HandleFunc("GET /api/jobs", s.jobsView)
 	mux.HandleFunc("POST /api/jobs", s.browser(s.jobStart))
 	mux.HandleFunc("POST /api/jobs/cancel", s.browser(s.jobCancel))

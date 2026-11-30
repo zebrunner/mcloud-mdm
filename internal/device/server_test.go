@@ -15,6 +15,7 @@ import (
 
 	"howett.net/plist"
 
+	"github.com/zebrunner/mcloud-mdm/internal/agentauth"
 	"github.com/zebrunner/mcloud-mdm/internal/android"
 	"github.com/zebrunner/mcloud-mdm/internal/config"
 	"github.com/zebrunner/mcloud-mdm/internal/scep"
@@ -177,18 +178,57 @@ func TestAndroidEndpoints(t *testing.T) {
 	}
 }
 
+func TestAndroidReleaseDeviceSecret(t *testing.T) {
+	s, srv := server(t)
+	defer srv.Close()
+	keys := &agentauth.Keys{Device: "0123456789abcdef0123456789abcdef", Shared: "0123456789abcdef0123", SharedAllowed: true}
+	s.Android = &android.Manager{Secret: "0123456789abcdef0123", Keys: keys}
+	d := keys.Secret("SER001")
+	code, body := get(t, srv.URL+"/android/release?serial=SER001&staged=1", "0123456789abcdef")
+	want := `staged_device={"legacyToken":"0123456789abcdef0123","token":"` + d + `"}` + "\n" +
+		"command_device=content call --uri content://com.hmdm.launcher.mcloud --method release --extra token:s:" + d +
+		" --extra legacyToken:s:0123456789abcdef0123\n" +
+		`staged={"token":"0123456789abcdef0123"}` + "\n" +
+		"command=content call --uri content://com.hmdm.launcher.mcloud --method release --extra token:s:0123456789abcdef0123\n"
+	if code != http.StatusOK || string(body) != want {
+		t.Errorf("release with both secrets: %d %q", code, body)
+	}
+	// MDM_ANDROID_SHARED_SECRET_ALLOWED=false and MDM_ANDROID_LEGACY_SETUP=false: the staged device form only
+	s.Config.AndroidSharedOff, s.Config.AndroidLegacySetup, keys.SharedAllowed = true, false, false
+	code, body = get(t, srv.URL+"/android/release?serial=SER001&staged=1", "0123456789abcdef")
+	if code != http.StatusOK || string(body) != `staged_device={"token":"`+d+`"}`+"\n" {
+		t.Errorf("the device secret only: %d %q", code, body)
+	}
+	// an older node (no staged=1) gets nothing with the shared secret
+	s.Config.AndroidLegacySetup = true
+	if code, body := get(t, srv.URL+"/android/release?serial=SER001", "0123456789abcdef"); code != http.StatusConflict ||
+		strings.Contains(string(body), "0123456789abcdef0123") {
+		t.Errorf("an older node: %d %q", code, body)
+	}
+	if code, _ := get(t, srv.URL+"/android/enroll?serial=SER001&format=shell", "0123456789abcdef"); code != http.StatusConflict {
+		t.Errorf("an older node enrolls: %d", code)
+	}
+}
+
 func TestStagedAnswer(t *testing.T) {
 	st := &android.Staged{BaseURL: "https://m.example.com", DeviceID: "SER001", Secret: "s3cr3t0123456789", Token: "s3cr3t0123456789"}
-	body, err := stagedAnswer(st, "content call x")
+	body, err := stagedAnswer(&android.Setup{Staged: st, Configure: "content call x"})
 	if err != nil || body != `staged={"baseUrl":"https://m.example.com","deviceId":"SER001","secret":"s3cr3t0123456789",`+
 		`"token":"s3cr3t0123456789"}`+"\ncommand=content call x\n" {
 		t.Errorf("answer: %q %v", body, err)
 	}
-	if body, _ := stagedAnswer(st, ""); strings.Contains(body, "command=") {
+	if body, _ := stagedAnswer(&android.Setup{Staged: st}); strings.Contains(body, "command=") {
 		t.Errorf("no command: %q", body)
 	}
+	dst := &android.Staged{BaseURL: "https://m.example.com", DeviceID: "SER001", Secret: "d", Token: "d", Auth: "device"}
+	body, err = stagedAnswer(&android.Setup{StagedDevice: dst, ConfigureDevice: "content call d", Staged: st})
+	if err != nil || body != `staged_device={"baseUrl":"https://m.example.com","deviceId":"SER001","secret":"d","token":"d",`+
+		`"auth":"device"}`+"\ncommand_device=content call d\n"+`staged={"baseUrl":"https://m.example.com","deviceId":"SER001",`+
+		`"secret":"s3cr3t0123456789","token":"s3cr3t0123456789"}`+"\n" {
+		t.Errorf("device answer: %q %v", body, err)
+	}
 	st.DeviceID = "it's"
-	if _, err := stagedAnswer(st, ""); err == nil {
+	if _, err := stagedAnswer(&android.Setup{Staged: st}); err == nil {
 		t.Error("a quote in the JSON of a single-quoted shell word")
 	}
 }
