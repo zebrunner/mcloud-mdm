@@ -75,6 +75,8 @@ type Data struct {
 	// Assigned are the sets of the devices by platform: a device follows its set (the UI shows the differences, a new
 	// enrollment applies it)
 	Assigned map[string]map[string]string `json:"assigned,omitempty"`
+	// Schedules are the repeated jobs
+	Schedules []*Schedule `json:"schedules,omitempty"`
 }
 
 // Action is a step of a set of settings or of a job: a preset on or off, or a command.
@@ -99,6 +101,29 @@ type Set struct {
 	// Default: a new device of the platform gets the set (assigned and applied at its enrollment); one per platform
 	Default bool `json:"default,omitempty"`
 }
+
+// Schedule repeats a job: its actions on its devices from StartAt every EveryHours (a nightly reboot, a weekly
+// cleanup).
+type Schedule struct {
+	ID         string   `json:"id"`
+	Platform   string   `json:"platform"`
+	Title      string   `json:"title"`
+	Devices    []string `json:"devices"`
+	Actions    []Action `json:"actions"`
+	StartAt    string   `json:"start_at"`
+	EveryHours int      `json:"every_hours"`
+	// FreeOnly waits for each device until nobody uses it in STF, at most WindowMinutes (0: no end)
+	FreeOnly      bool   `json:"free_only,omitempty"`
+	WindowMinutes int    `json:"window_minutes,omitempty"`
+	CreatedAt     string `json:"created_at"`
+	// LastRun is the last run that was due (started or skipped), LastJob its job, LastNote why it was skipped
+	LastRun  string `json:"last_run,omitempty"`
+	LastJob  string `json:"last_job,omitempty"`
+	LastNote string `json:"last_note,omitempty"`
+}
+
+// MaxSchedules: the schedules of the admin UI
+const MaxSchedules = 50
 
 // Secret parameters are never stored in a set: the UI asks for them when it applies the set
 var secretParams = []string{"password"}
@@ -413,20 +438,7 @@ func (s *Store) SaveSet(set Set) error {
 	if len(set.Actions) == 0 {
 		return errors.New("the set has no action")
 	}
-	actions := make([]Action, 0, len(set.Actions))
-	for _, a := range set.Actions {
-		if len(a.Params) > 0 {
-			params := map[string]string{}
-			for k, v := range a.Params {
-				if !slices.Contains(secretParams, k) {
-					params[k] = v
-				}
-			}
-			a.Params = params
-		}
-		actions = append(actions, a)
-	}
-	set.Actions = actions
+	set.Actions = stripSecrets(set.Actions)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	set.UpdatedAt = s.now()
@@ -527,4 +539,81 @@ func (s *Store) DeleteSet(platform, name string) error {
 		}
 	}
 	return fmt.Errorf("no set %q of %s", name, platform)
+}
+
+// stripSecrets drops the secret parameters of the actions
+func stripSecrets(list []Action) []Action {
+	out := make([]Action, 0, len(list))
+	for _, a := range list {
+		if len(a.Params) > 0 {
+			params := map[string]string{}
+			for k, v := range a.Params {
+				if !slices.Contains(secretParams, k) {
+					params[k] = v
+				}
+			}
+			a.Params = params
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// Schedules returns a copy of the schedules, the oldest first.
+func (s *Store) Schedules() []Schedule {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Schedule, 0, len(s.data.Schedules))
+	for _, sc := range s.data.Schedules {
+		c := *sc
+		c.Devices = slices.Clone(sc.Devices)
+		c.Actions = slices.Clone(sc.Actions)
+		out = append(out, c)
+	}
+	return out
+}
+
+// AddSchedule stores a new schedule; the secret parameters are dropped (a job without them fails its step).
+func (s *Store) AddSchedule(sc Schedule) error {
+	if sc.ID == "" || sc.EveryHours < 1 || len(sc.Devices) == 0 || len(sc.Actions) == 0 {
+		return errors.New("a schedule needs its devices, its actions and a period of 1 hour at least")
+	}
+	if _, err := time.Parse(time.RFC3339, sc.StartAt); err != nil {
+		return errors.New("start_at: an RFC 3339 time")
+	}
+	sc.Actions = stripSecrets(sc.Actions)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.data.Schedules) >= MaxSchedules {
+		return fmt.Errorf("%d schedules at most", MaxSchedules)
+	}
+	sc.CreatedAt = s.now()
+	s.data.Schedules = append(s.data.Schedules, &sc)
+	return s.save()
+}
+
+// DeleteSchedule removes the schedule of the ID.
+func (s *Store) DeleteSchedule(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, sc := range s.data.Schedules {
+		if sc.ID == id {
+			s.data.Schedules = append(s.data.Schedules[:i], s.data.Schedules[i+1:]...)
+			return s.save()
+		}
+	}
+	return fmt.Errorf("no schedule %q", id)
+}
+
+// ScheduleRan records the run that was due at the time: its job, or why it was skipped.
+func (s *Store) ScheduleRan(id, at, job, note string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sc := range s.data.Schedules {
+		if sc.ID == id {
+			sc.LastRun, sc.LastJob, sc.LastNote = at, job, note
+			return s.save()
+		}
+	}
+	return fmt.Errorf("no schedule %q", id)
 }
