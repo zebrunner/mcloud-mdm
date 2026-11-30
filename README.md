@@ -258,12 +258,12 @@ The migration of a running farm:
 
 ### Presets and commands
 
-A preset is a part of the configuration `mcloud-<serial>` of the device: user restrictions, fields of Headwind MDM and settings of the agent (`applicationSettings` of `com.hmdm.launcher`: `mcloud.stayOn`, `mcloud.keyguardOff`, `mcloud.lockInfo`, `mcloud.autoTime`, `mcloud.freeze`, `mcloud.hidePlayStore`, `mcloud.hideAlerts`, `mcloud.privateDns` and `proxy` of Headwind MDM). Headwind MDM pushes `configUpdated` on a change, the agent applies it and the next sync (the device info, every 15 minutes) shows it. Off writes the value that undoes it (`0`, `auto`): the agent turns the policy back. A preset or a command of the agent `6.40.3-mcloud` is refused for an older agent (the installed version of the device info, not `launcherVersion` of Headwind MDM, which is the version of the configuration: `6.40`). The state of a preset with settings needs the configuration read by its ID (the search of Headwind MDM has no settings): mcloud-mdm keeps them 2 minutes.
+A preset is a part of the configuration `mcloud-<serial>` of the device: user restrictions, fields of Headwind MDM and settings of the agent (`applicationSettings` of `com.hmdm.launcher`: `mcloud.stayOn`, `mcloud.keyguardOff`, `mcloud.lockInfo`, `mcloud.autoTime`, `mcloud.freeze` (the day it was turned on: on again it keeps it), `mcloud.hidePlayStore`, `mcloud.hideAlerts`, `mcloud.privateDns` and `proxy` of Headwind MDM). Headwind MDM pushes `configUpdated` on a change, the agent applies it and the next sync (the device info, every 15 minutes) shows it. Off writes the value that undoes it (`0`, `auto`): the agent turns the policy back. A preset or a command of the agent `6.40.3-mcloud` is refused for an older agent (the installed version of the device info, not `launcherVersion` of Headwind MDM, which is the version of the configuration: `6.40`; unknown before the first sync of the device, so the set of its enrollment runs). The state of a preset with settings needs the configuration read by its ID (the search of Headwind MDM has no settings): mcloud-mdm keeps them 2 minutes.
 
 | Preset | Android | Checked |
 | --- | --- | --- |
 | `swupdate-postpone` | `SystemUpdatePolicy` postpone (30 days) | emulator: `type: 3` |
-| `swupdate-freeze` | a freeze period of `SystemUpdatePolicy`: 90 days from the day it is turned on, every year (with postpone outside of it); Android wants 60 days between two freeze periods (refused earlier, in the device log) | emulator: `freezes: [Nov 30 - Feb 27]` |
+| `swupdate-freeze` | a freeze period of `SystemUpdatePolicy` (Android 9+): 90 days from the day it is turned on, every year (with postpone outside of it); Android wants 60 days between two freeze periods (refused earlier, in the device log) | emulator: `freezes: [Nov 30 - Feb 27]` |
 | `playstore-off` | `com.android.vending` hidden: no app updates (Chrome, WebView, the apps under test) | emulator: hidden, back after the release |
 | `screen-on` | `STAY_ON_WHILE_PLUGGED_IN` = 7 (any charger) | emulator |
 | `keyguard-off` | `setKeyguardDisabled`, without a PIN or password only | emulator: `locksettings get-disabled` true |
@@ -296,7 +296,7 @@ The commands are push messages (MQTT); the agent writes what it did into the dev
 | Uninstall an app | `uninstallApp` | silent; the agent itself is refused |
 | Grant the runtime permissions | `grantPermissions` | `grant`: granted and fixed by the policy; `default`: back to the user (patched: the farm configuration would only reset them) |
 | Take a bug report | `mcloudBugreport` | `requestBugreport`: Android asks in a notification to share it (Share in the session), the agent saves it: `adb pull /sdcard/Android/data/com.hmdm.launcher/files/bugreports/bugreport-<time>.zip` (the path in the log) |
-| Install an app from a URL | `mcloudInstall` | silent install of an https URL, or http with its SHA-256 (checked: a wrong sum is refused); 1 GB at most; not the agent itself. Through the global proxy of the device |
+| Install an app from a URL | `mcloudInstall` | silent install of an https URL, or http with its SHA-256 (checked: a wrong sum is refused); 1 GB at most; not the agent itself. Directly, not through the global proxy |
 | Set the managed configuration of an app | `mcloudAppConfig` | `setApplicationRestrictions` of a JSON object (strings, integers, booleans, string lists, objects); empty: removed |
 | Block the uninstall of apps | `mcloudUninstallBlock` | `setUninstallBlocked` (`block`, `allow`) |
 | Hide or show apps | `mcloudHideApp` | `setApplicationHidden`; not the agent |

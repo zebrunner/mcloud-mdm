@@ -16,15 +16,19 @@ func TestAgentPresets(t *testing.T) {
 	if _, err := m.Enroll("SER001", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	// an agent before the policies of mcloud-mdm is refused, an agent not seen yet passes
-	f.devices["SER001"].LauncherVersion = "6.40.2-mcloud"
+	// an agent not seen yet passes (launcherVersion is the version of the configuration), an older one is refused
+	f.devices["SER001"].LauncherVersion = "6.40"
+	if err := m.SetPreset("SER001", "screen-on", true, nil); err != nil {
+		t.Errorf("unknown agent: %v", err)
+	}
+	installed(f, "SER001", "6.40.2-mcloud")
 	if err := m.SetPreset("SER001", "screen-on", true, nil); err == nil || !strings.Contains(err.Error(), "6.40.3-mcloud+") {
 		t.Errorf("old agent: %v", err)
 	}
 	if err := m.SetPreset("SER001", "muted", true, nil); err != nil {
 		t.Errorf("a restriction works with any agent: %v", err)
 	}
-	f.devices["SER001"].LauncherVersion = "6.40.3-mcloud"
+	installed(f, "SER001", "6.40.3-mcloud")
 	on := map[string]map[string]string{
 		"screen-on":       nil,
 		"swupdate-freeze": nil,
@@ -71,6 +75,14 @@ func TestAgentPresets(t *testing.T) {
 	}
 	if d.Presets["keyguard-off"] || d.Presets["playstore-off"] || !d.Presets["muted"] {
 		t.Errorf("presets: %v", d.Presets)
+	}
+	// on again (a set applied again) the freeze keeps its day: Android refuses a moved period
+	m.Now = func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) }
+	if err := m.SetPreset("SER001", "swupdate-freeze", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := headwind.Config(f.configs[f.devices["SER001"].ConfigurationID]).AppSettings(AgentPackage); s["mcloud.freeze"] != "11-30" {
+		t.Errorf("the freeze moved: %v", s["mcloud.freeze"])
 	}
 	// off: the value of off, the setting stays (the agent undoes the policy)
 	for _, name := range []string{"proxy", "swupdate-freeze", "alerts-off"} {
@@ -211,11 +223,18 @@ func TestPolicyCommands(t *testing.T) {
 		}
 	}
 	// an agent before the commands of mcloud-mdm is refused
-	f.devices["SER001"].LauncherVersion = "6.40.2-mcloud"
+	installed(f, "SER001", "6.40.2-mcloud")
 	if err := m.Send("SER001", "bugreport", nil); err == nil || !strings.Contains(err.Error(), "6.40.3-mcloud+") {
 		t.Errorf("old agent: %v", err)
 	}
 	if err := m.Send("SER001", "reboot", nil); err != nil {
 		t.Errorf("an old command works with an old agent: %v", err)
 	}
+}
+
+// installed reports the version of the agent the device has (its device info)
+func installed(f *fake, serial, version string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.devices[serial].Info = &headwind.DeviceInfo{Applications: []headwind.InstalledApp{{Pkg: AgentPackage, Version: version}}}
 }
