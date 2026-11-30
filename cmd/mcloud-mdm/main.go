@@ -212,6 +212,8 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		}
 		defer closeProxy()
 	}
+	// the repeated jobs of the admin UI (a nightly reboot), after the platforms are set up
+	go adm.RunSchedules(ctx, time.Minute)
 
 	servers := []*http.Server{
 		{Addr: cfg.DeviceListen, Handler: dev.Handler(), ReadHeaderTimeout: 10 * time.Second},

@@ -42,6 +42,8 @@ type Device struct {
 	StatusCode      string      `json:"statusCode,omitempty"`
 	LauncherVersion string      `json:"launcherVersion,omitempty"`
 	Info            *DeviceInfo `json:"info,omitempty"`
+	// Custom3 is the third custom field the agent reports (the agent of mcloud-mdm: the health of the device)
+	Custom3 string `json:"custom3,omitempty"`
 }
 
 // DeviceInfo is what the agent reports on every synchronization.
@@ -52,6 +54,28 @@ type DeviceInfo struct {
 	MdmMode         bool   `json:"mdmMode"`
 	KioskMode       bool   `json:"kioskMode"`
 	DefaultLauncher bool   `json:"defaultLauncher"`
+	// Applications are the installed versions of the apps of the configuration (the agent among them)
+	Applications []InstalledApp `json:"applications,omitempty"`
+}
+
+// InstalledApp is an app of the configuration installed on the device.
+type InstalledApp struct {
+	Pkg     string `json:"pkg"`
+	Version string `json:"version"`
+}
+
+// AppVersion is the installed version of the app the device reports, empty before its first sync. Not
+// launcherVersion: the version of the agent in its configuration (6.40 for every 6.40.x-mcloud), known before the
+// device reports anything.
+func (d *Device) AppVersion(pkg string) string {
+	if d.Info != nil {
+		for _, a := range d.Info.Applications {
+			if a.Pkg == pkg {
+				return a.Version
+			}
+		}
+	}
+	return ""
 }
 
 // Config is a configuration of Headwind MDM as it is: many fields, mcloud-mdm sets its own ones by key.
@@ -69,6 +93,60 @@ func (c Config) ID() int {
 func (c Config) Name() string {
 	v, _ := c["name"].(string)
 	return v
+}
+
+// AppSettings are the settings of the app of the package in the configuration (applicationSettings of a
+// configuration read by its ID; the search has none): name -> value.
+func (c Config) AppSettings(pkg string) map[string]string {
+	out := map[string]string{}
+	list, _ := c["applicationSettings"].([]any)
+	for _, item := range list {
+		s, ok := item.(map[string]any)
+		if !ok || s["applicationPkg"] != pkg {
+			continue
+		}
+		name, _ := s["name"].(string)
+		value, _ := s["value"].(string)
+		out[name] = value
+	}
+	return out
+}
+
+// SetAppSetting sets a string setting of the app (its ID and package) in the configuration; the agent reads it at
+// its next synchronization.
+func (c Config) SetAppSetting(appID int, pkg, name, value string, now time.Time) {
+	list, _ := c["applicationSettings"].([]any)
+	for _, item := range list {
+		s, ok := item.(map[string]any)
+		if ok && s["applicationPkg"] == pkg && s["name"] == name {
+			s["value"] = value
+			s["lastUpdate"] = now.UnixMilli()
+			return
+		}
+	}
+	c["applicationSettings"] = append(list, map[string]any{"applicationId": appID, "applicationPkg": pkg, "name": name,
+		"type": "STRING", "value": value, "readonly": false, "variable": false, "lastUpdate": now.UnixMilli()})
+}
+
+// AppID is the ID of the application of the package among the applications of the configuration, 0 if it has none.
+func (c Config) AppID(pkg string) int {
+	switch apps := c["applications"].(type) {
+	case []map[string]any:
+		for _, a := range apps {
+			if a["pkg"] == pkg {
+				id, _ := a["id"].(float64)
+				return int(id)
+			}
+		}
+	case []any:
+		for _, x := range apps {
+			if a, ok := x.(map[string]any); ok && a["pkg"] == pkg {
+				id, _ := a["id"].(float64)
+				return int(id)
+			}
+		}
+	}
+	return 0
 }
 
 // APIError is an answer of Headwind MDM other than OK.
@@ -248,6 +326,18 @@ func (c *Client) Configuration(id int) (Config, error) {
 		}
 	}
 	cfg["applications"] = selected
+	return cfg, nil
+}
+
+// ConfigurationSettings is the configuration with the settings of its apps, without its applications: one request.
+func (c *Client) ConfigurationSettings(id int) (Config, error) {
+	var cfg Config
+	if err := c.call(http.MethodGet, fmt.Sprintf("/configurations/%d", id), nil, &cfg); err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, fmt.Errorf("Headwind MDM: no configuration %d", id)
+	}
 	return cfg, nil
 }
 

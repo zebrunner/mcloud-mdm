@@ -112,7 +112,7 @@
       <button class="small" id="selAll" title="Select every device shown by the filter">All</button>
       <button class="small" id="selNone">None</button>
       <button class="small" id="selInvert" title="Invert the selection of the devices shown">Invert</button>
-      <button class="small" id="selProblems" title="Select the devices that need attention: not managed, left MDM, waiting">Problems</button>
+      <button class="small" id="selProblems" title="Select the devices that need attention: not managed, left MDM, waiting, the health of Android (battery, charger, storage)">Problems</button>
     </div>
     <div class="row">
       <select id="nodeFilter" title="the host of the device (STF)"><option value="">all nodes</option></select>
@@ -176,6 +176,7 @@
     <div class="tabs" id="activityTabs"><button data-tab="jobs">Jobs</button><button data-tab="history">Commands sent</button><button data-tab="events" id="eventsTab">Device events</button></div>
     <div id="tab-jobs">
       <div class="row"><span class="muted">Every Apply and Send is a job: the devices in parallel, the actions of a device one by one. Kept in memory, the last 50.</span></div>
+      <div id="schedules"></div>
       <div id="jobs"></div>
     </div>
     <div id="tab-history" style="display:none">
@@ -318,7 +319,7 @@ const P = {
   ios: {devices: [], presets: [], commands: [], selected: new Set(), focus: "", form: {}, params: {}, extra: [], setName: "", raw: null},
   android: {devices: [], presets: [], commands: [], selected: new Set(), focus: "", form: {}, params: {}, extra: [], setName: "", raw: null, log: []},
 };
-let view = "ios", sets = [], assigned = {ios: {}, android: {}}, farm = {enabled: false, devices: {}}, jobsList = [], focusCommand = "", openJobs = new Set();
+let view = "ios", sets = [], assigned = {ios: {}, android: {}}, farm = {enabled: false, devices: {}}, jobsList = [], schedulesList = [], focusCommand = "", openJobs = new Set();
 const cur = () => P[view];
 
 function toast(text, ms = 4000) { const t = $("toast"); t.textContent = text; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", ms); }
@@ -345,7 +346,8 @@ function ask(text, fields = [], ok = "OK") {
   $("dialogText").textContent = text; $("dialogOk").textContent = ok;
   const box = $("dialogFields"); box.innerHTML = "";
   const inputs = fields.map(f => {
-    const i = el("input", {type: f.type || "text", placeholder: f.placeholder || "", autocomplete: "off", title: f.title || ""});
+    const i = f.type === "select" ? el("select", {title: f.title || ""}, ...f.options.map(([v, text]) => el("option", {value: v, text})))
+      : el("input", {type: f.type || "text", placeholder: f.placeholder || "", autocomplete: "off", title: f.title || ""});
     if (f.type === "checkbox") { i.checked = !!f.value; box.append(el("label", {style: "flex-direction:row; align-items:center; gap:6px"}, i, f.label)); }
     else { i.value = f.value || ""; box.append(el("label", {}, f.label, i)); }
     return [f.key, i];
@@ -380,9 +382,11 @@ function androidRows(a) {
     // the secret of the agent (README.md#per-device-secrets): its own one, or the shared one until its next setup
     if (d.auth === "shared") status.push(["shared secret: enroll again", "wait"]);
     else if (d.auth === "device-previous") status.push(["previous device key: enroll again", "wait"]);
+    // the health the agent reports (6.40.3-mcloud+): a hot or failed battery, no charger, a full storage
+    for (const pr of d.problems || []) status.push([pr, "off"]);
     return {id: d.serial, name: d.name || "", model: d.model || "", os: d.os_version ? "Android " + d.os_version : "",
-      status, problem: !d.device_owner || d.pending || d.unmanaged, enrolled: !d.unmanaged, seen: d.last_sync_at,
-      battery: d.battery, presets: d.presets || {}, raw: d};
+      status, problem: !d.device_owner || d.pending || d.unmanaged || (d.problems || []).length > 0, enrolled: !d.unmanaged, seen: d.last_sync_at,
+      battery: d.battery, temp: d.health ? d.health.temp : null, presets: d.presets || {}, raw: d};
   });
 }
 
@@ -446,7 +450,7 @@ function renderDevices() {
     const tr = el("tr", {class: "click" + (check.checked ? " checked" : "") + (p.focus === d.id ? " focus" : ""), title: "click: details; the checkbox selects"},
       el("td", {}, check),
       el("td", {}, el("div", {text: d.name || "-"}), el("div", {class: "muted udid", text: d.id})),
-      el("td", {}, el("div", {text: d.model, title: d.raw.product || ""}), el("div", {class: "muted", text: [d.os, d.battery !== undefined && d.battery !== null ? d.battery + "%" : ""].filter(Boolean).join(", ")})),
+      el("td", {}, el("div", {text: d.model, title: d.raw.product || ""}), el("div", {class: "muted", text: [d.os, d.battery !== undefined && d.battery !== null ? d.battery + "%" : "", d.temp !== undefined && d.temp !== null ? d.temp + " C" : ""].filter(Boolean).join(", ")})),
       el("td", {}, el("div", {text: d.node || "-"}), el("div", {class: "muted", text: d.location})),
       el("td", {}, ...d.status.map(([t, c]) => el("span", {class: "tag " + c, text: t})), stfTag(d),
         el("div", {class: "muted", title: d.seen ? time(d.seen) : "", text: (view === "ios" ? "seen " : "sync ") + ago(d.seen)})),
@@ -532,7 +536,10 @@ function buildPresetForm() {
         if (key === "encryption") {
           input = el("select", {title: "encryption"});
           for (const v of ["Any", "WPA2", "WPA3", "WPA", "None"]) input.append(el("option", {text: v}));
-        } else input = el("input", {type: key === "password" ? "password" : "text", placeholder: key, autocomplete: "off", title: key === "password" ? "never stored: asked again when a set is applied" : key});
+        } else {
+          const hint = (x.param_hints || {})[key] || key;
+          input = el("input", {type: key === "password" ? "password" : "text", placeholder: hint, autocomplete: "off", title: key === "password" ? "never stored: asked again when a set is applied" : hint});
+        }
         input.value = p.params[x.name][key] || (key === "encryption" ? "Any" : "");
         input.oninput = input.onchange = () => { p.params[x.name][key] = input.value; };
         params.append(input);
@@ -606,6 +613,16 @@ async function runActions(actions, title, devs = targets()) {
       }
     }
   }
+  // the secrets of the Android commands of a saved set (a Wi-Fi password) are not stored: asked now
+  for (const a of actions) {
+    const c = view === "android" && a.kind === "command" ? P.android.commands.find(x => x.name === a.name) : null;
+    for (const prm of c ? (c.params || []).filter(x => x.type === "secret") : []) {
+      if ((a.params || {})[prm.key] || (a.params || {}).mode === "forget" || (a.params || {}).mode === "clear") continue;
+      const v = await ask(`${c.title}: the ${prm.title} (never stored; empty: none).`, [{key: "v", label: prm.title, type: "password"}]);
+      if (v === null) return;
+      if (v.v) a.params = {...(a.params || {}), [prm.key]: v.v};
+    }
+  }
   const danger = dangerous(actions);
   let text = `${title ? title + "\n\n" : ""}${describe(actions)}\n\non ${devs.length} device${devs.length > 1 ? "s" : ""}: ${devs.slice(0, 6).map(d => d.name || short(d.id)).join(", ")}${devs.length > 6 ? ", ..." : ""}`;
   if (danger.length) text += `\n\nChanges the devices: ${danger.join(", ")}.` + (danger.includes("Wi-Fi of the allowed network only") ? " A wrong SSID or password leaves a device without Wi-Fi and MDM until the agent of its host recovers it over USB." : "");
@@ -613,10 +630,22 @@ async function runActions(actions, title, devs = targets()) {
     {key: "free", type: "checkbox", value: farm.enabled && localStorage.getItem("freeOnly") === "1", label: farm.enabled ? "only free devices: wait until nobody uses a device in STF" : "only free devices (no STF: MDM_STF_URL)"},
     {key: "start", type: "datetime-local", label: "start at (empty: now)"},
     {key: "until", type: "datetime-local", label: "end of the window (empty: no end): devices still busy then are skipped"},
+    {key: "repeat", type: "select", label: "repeat (a schedule from the start, e.g. a nightly reboot; secrets are not stored)",
+      options: [["", "once"], ["24", "every day"], ["168", "every week"]]},
   ], danger.length ? "Run anyway" : "Run");
   if (opts === null) return;
   localStorage.setItem("freeOnly", opts.free ? "1" : "");
   const iso = (v) => v ? new Date(v).toISOString() : "";
+  if (opts.repeat) {
+    if (!opts.start) return toast("a schedule needs its start");
+    const windowMin = opts.until ? Math.max(0, Math.round((new Date(opts.until) - new Date(opts.start)) / 60000)) : 0;
+    try {
+      const r = await call("api/schedules", {platform: view, title: title || "", devices: devs.map(d => d.id), actions,
+        free_only: !!opts.free && farm.enabled, start_at: iso(opts.start), every_hours: Number(opts.repeat), window_minutes: windowMin});
+      toast(`schedule ${r.id} saved`); showActivity("jobs"); refreshJobs();
+    } catch (e) { toast("error: " + e.message, 8000); }
+    return;
+  }
   try {
     const r = await call("api/jobs", {platform: view, title: title || "", devices: devs.map(d => d.id), actions,
       free_only: !!opts.free && farm.enabled, start_at: iso(opts.start), until: iso(opts.until)});
@@ -714,8 +743,8 @@ function chooseCommand(name) {
     let input;
     if (prm.type === "select") { input = el("select"); for (const o of prm.options) input.append(el("option", {text: o})); }
     else if (prm.type === "bool") input = el("input", {type: "checkbox"});
-    else if (prm.type === "json" || prm.key === "command") input = el("textarea", {rows: prm.type === "json" ? 3 : 2, spellcheck: "false"});
-    else input = el("input", {type: "text", autocomplete: "off"});
+    else if (prm.type === "json" || prm.type === "pem" || prm.key === "command") input = el("textarea", {rows: prm.type === "pem" ? 5 : prm.type === "json" ? 3 : 2, spellcheck: "false"});
+    else input = el("input", {type: prm.type === "secret" ? "password" : "text", autocomplete: prm.type === "secret" ? "new-password" : "off"});
     if (prm.default && prm.type !== "bool") input.value = prm.default;
     if (prm.hint) { input.placeholder = prm.hint; input.title = prm.hint; }
     input.dataset.key = prm.key; input.dataset.type = prm.type;
@@ -893,7 +922,28 @@ async function refreshAndroidLog() {
   if (view === "android") { renderEvents(); renderHistory(); }
 }
 
-async function refreshJobs() { try { jobsList = await call("api/jobs"); } catch (e) { return; } if (view !== "server") renderJobs(); }
+async function refreshJobs() {
+  try { [jobsList, schedulesList] = await Promise.all([call("api/jobs"), call("api/schedules")]); } catch (e) { return; }
+  if (view !== "server") { renderSchedules(); renderJobs(); }
+}
+
+// renderSchedules: the repeated jobs of the platform with their next and last runs
+function renderSchedules() {
+  const box = $("schedules"); box.innerHTML = "";
+  const list = schedulesList.filter(s => s.platform === view);
+  if (!list.length) return;
+  box.append(el("div", {class: "muted", text: "Schedules: repeated jobs (Run with repeat)"}));
+  for (const s of list) {
+    const every = s.every_hours === 24 ? "every day" : s.every_hours === 168 ? "every week" : `every ${s.every_hours} h`;
+    const last = s.last_run ? `last ${time(s.last_run)}${s.last_note ? ": " + s.last_note : s.last_job ? " (job " + s.last_job + ")" : ""}` : "not run yet";
+    box.append(el("div", {class: "item"}, el("b", {text: s.title}),
+      el("span", {class: "muted", text: `${s.devices.length} device${s.devices.length > 1 ? "s" : ""}, ${every}, next ${time(s.next)}${s.free_only ? ", free devices only" : ""} - ${last}`}),
+      el("button", {class: "small danger", text: "Delete", onclick: async () => {
+        if (await ask(`Delete the schedule "${s.title}"?`, [], "Delete") === null) return;
+        try { await call("api/schedules/delete", {id: s.id}); refreshJobs(); } catch (e) { toast("error: " + e.message); }
+      }})));
+  }
+}
 async function refreshSets() {
   try { const r = await call("api/sets"); sets = r.sets; assigned = r.assigned; } catch (e) { return; }
   for (const p of ["ios", "android"]) withFarm(p, P[p].devices);

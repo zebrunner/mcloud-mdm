@@ -195,6 +195,9 @@ The agent is the launcher of Headwind MDM ([hmdm-android](https://github.com/h-m
 - the release: the push `mcloudRelease` (the admin UI) or `--method release --extra token:s:<secret>` over adb (`android/release.sh`); the agent removes its device owner (the reset password token first, Android 12 fails otherwise).
 - no `android:testOnly`, no backup: adb cannot remove the device owner (`dpm remove-active-admin`: "non-test admin"), uninstall the agent (`DELETE_FAILED_DEVICE_POLICY_MANAGER`), clear its data or disable it (checked on Android 12). Android keeps the test-only flag of the moment the device owner was set: `android/enroll.sh` sets the device owner of a test-only admin again.
 - no permission dialog of the agent; a crash on the first start without a configuration fixed.
+- the policies of a farm (`6.40.3-mcloud`, the feature `policies`): the settings `mcloud.*` of the agent in the configuration of its device (the presets of mcloud-mdm, [Presets and commands](#presets-and-commands)) and the early policies of Headwind MDM (the system update policy, Bluetooth, the time zone) apply after every configuration update in the background (`mcloud/Policies`): Headwind MDM applied the early ones only while the main activity of the agent lived, never on a farm device after a reboot (it keeps the system launcher). The push commands `mcloud*` (`mcloud/Commands`), the health of the device in its device info (`custom3`, [Health](#health)). The release undoes what they changed (the hidden apps, stay awake, the lock screen, the private DNS, the global proxy, the uninstall blocks, the managed configurations, the CAs and the APNs of the agent).
+- the agent reaches its server directly (OkHttp, the downloads of its configuration): the global proxy of the preset `proxy` is for the tests, a proxy that is down never cuts the device off MDM.
+- a `configUpdated` that comes while the agent fetches its configuration is no longer dropped (a job of several presets): the agent fetches it again.
 - no component for the other apps of the device (an app under test): the plugin API of Headwind MDM (`PluginApiService`, its `sendPush` ran any push with the public key `LIBRARY_API_KEY`) and the stub `CheckForegroundApplicationService` are not exported, the end of an installation (`INSTALL_COMPLETE`) reaches the agent only (a signature permission, `RECEIVER_NOT_EXPORTED`), the SIM receiver ignores a broadcast without its extras (it crashed the agent). Exported still: the launcher activity (`HOME`), the setup provider (adb shell and root only), the receivers of the boot, the shutdown and the SIM (a log line), and the components of the system (`BIND_DEVICE_ADMIN`, `BIND_JOB_SERVICE`, `DUMP`).
 
 `make agent AGENT_KEYSTORE=<keystore> AGENT_KEYSTORE_PASSWORD=<password>` builds and signs `bin/mcloud-mdm-agent.apk` in Docker (linux/amd64). Keep the key: Android updates a device owner app signed with the same key only. The build pins what it fetches: the base image by digest, hmdm-android by its commit, the Android command line tools by SHA-256 and the Gradle of the wrapper by its SHA-256 (`distributionSha256Sum`, `GRADLE_SHA256`: a wrapper of another Gradle fails the build); the Maven dependencies of Gradle are fetched without a verification file of their own.
@@ -208,7 +211,7 @@ The agent checks the server of every connection (the API, the files, MQTT over T
 - MQTT verifies the host name or the pin too (paho 1.2.0 ignored the answer of its host name verifier).
 - every setup replaces these settings (a setup without `pin` removes the pin). The agent trusts the CA of the setup alone: it no longer installs it as a user CA of the device, and its next setup (or the release) removes the one an older agent installed; until then it trusts its saved copy.
 
-`status` (`content call --uri content://com.hmdm.launcher.mcloud --method status`) shows `pinned`, `caTrusted` (a CA of the setup), `caInstalled` (a user CA of an older agent still on the device), `auth` (`device` or `shared`: the kind of its secret, never the secret) and `features=pin,staged,device` (`pin,staged` before `6.40.2-mcloud`, an older agent has no `features`). The staged parameters (`content write`, Android 9+): one JSON object of the names of the extras, `baseUrl` for `--arg`, `mqttPort` a number:
+`status` (`content call --uri content://com.hmdm.launcher.mcloud --method status`) shows `pinned`, `caTrusted` (a CA of the setup), `caInstalled` (a user CA of an older agent still on the device), `auth` (`device` or `shared`: the kind of its secret, never the secret) and `features=pin,staged,device,policies` (`pin,staged,device` before `6.40.3-mcloud`, `pin,staged` before `6.40.2-mcloud`, an older agent has no `features`). The staged parameters (`content write`, Android 9+): one JSON object of the names of the extras, `baseUrl` for `--arg`, `mqttPort` a number:
 
 ```bash
 printf '%s' '{"baseUrl": "https://mcloud.example.com", "serverProject": "hmdm", "deviceId": "<serial>", "secret": "<secret>", "token": "<secret>", "mqttPort": 31443, "pin": "<pin>"}' \
@@ -218,7 +221,7 @@ adb -s <serial> shell content call --uri content://com.hmdm.launcher.mcloud --me
 
 They are bound to their method (`/setup`, `/release` with `{"token": "<secret>"}`), taken by its next call within 60 seconds, and a call with arguments while they wait is refused. `content` exits 0 on an error too: a script looks for `Result: Bundle[` on its stdout. Checked on an Android 16 emulator (API 36): the API, the APK download and MQTT with the pin of a self-signed certificate; a wrong pin refused, also when a CA of the setup trusts the certificate; the staged setup and release; an agent of the previous patch with a CA of the setup updated in place keeps its server, its next setup removes the user CA.
 
-The rollout of a new agent (version `6.40.2-mcloud`, code 15402; the same signing key, see [Signing key of the Android agent](#signing-key-of-the-android-agent)):
+The rollout of a new agent (version `6.40.3-mcloud`, code 15403; the same signing key, see [Signing key of the Android agent](#signing-key-of-the-android-agent)):
 
 1. `make agent` with the key of the farms; `keytool -printcert -jarfile bin/mcloud-mdm-agent.apk` shows the certificate of the deployed agent.
 2. Publish it: `configuration/mdm/android/mcloud-mdm-agent.apk` of MCloud (`MDM_ANDROID_AGENT_APK`), served at `/android/agent.apk`.
@@ -254,18 +257,35 @@ The migration of a running farm:
 2. `./zebrunner.sh mdm enroll <devices>` of mcloud-agent on every node: it installs the new agent over the old one (the device owner and the data stay) and sets it up with the secret of its device (`legacyToken` lets it in). Then `auth=device` in the status.
 3. When the doctor of MCloud (or `mcloud-mdm -android-agents`) shows no agent on the shared secret: `MDM_ANDROID_SHARED_SECRET_ALLOWED=false`. Optionally change `HMDM_SHARED_SECRET` then (Headwind MDM and mcloud-mdm together, no device has it any more).
 
-| Preset | Android | Checked on a Pixel 3 XL, Android 12 |
+### Presets and commands
+
+A preset is a part of the configuration `mcloud-<serial>` of the device: user restrictions, fields of Headwind MDM and settings of the agent (`applicationSettings` of `com.hmdm.launcher`: `mcloud.stayOn`, `mcloud.keyguardOff`, `mcloud.lockInfo`, `mcloud.autoTime`, `mcloud.freeze` (the day it was turned on: on again it keeps it), `mcloud.hidePlayStore`, `mcloud.hideAlerts`, `mcloud.privateDns` and `proxy` of Headwind MDM). Headwind MDM pushes `configUpdated` on a change, the agent applies it and the next sync (the device info, every 15 minutes) shows it. Off writes the value that undoes it (`0`, `auto`): the agent turns the policy back. A preset or a command of the agent `6.40.3-mcloud` is refused for an older agent (the installed version of the device info, not `launcherVersion` of Headwind MDM, which is the version of the configuration: `6.40`; unknown before the first sync of the device, so the set of its enrollment runs). The state of a preset with settings needs the configuration read by its ID (the search of Headwind MDM has no settings): mcloud-mdm keeps them 2 minutes.
+
+| Preset | Android | Checked |
 | --- | --- | --- |
-| `swupdate-postpone` | `SystemUpdatePolicy` postpone (30 days) | |
-| `bluetooth-off` | Bluetooth off, `no_bluetooth` | restriction active, Bluetooth off; removed: restriction gone |
-| `erase-off` | `no_factory_reset` | restriction active |
-| `wifi-locked` | `no_config_wifi` | a local restriction of the user, active; removed |
+| `swupdate-postpone` | `SystemUpdatePolicy` postpone (30 days) | emulator: `type: 3` |
+| `swupdate-freeze` | a freeze period of `SystemUpdatePolicy` (Android 9+): 90 days from the day it is turned on, every year (with postpone outside of it); Android wants 60 days between two freeze periods (refused earlier, in the device log) | emulator: `freezes: [Nov 30 - Feb 27]` |
+| `playstore-off` | `com.android.vending` hidden: no app updates (Chrome, WebView, the apps under test) | emulator: hidden, back after the release |
+| `screen-on` | `STAY_ON_WHILE_PLUGGED_IN` = 7 (any charger) | emulator |
+| `keyguard-off` | `setKeyguardDisabled`, without a PIN or password only | emulator: `locksettings get-disabled` true |
+| `lockscreen-info` | `setDeviceOwnerLockScreenInfo`, the text with `%DESCRIPTION%` and `%NUMBER%` (default `%DESCRIPTION% (%NUMBER%)`) | emulator |
+| `muted` | `disallow_unmute_device`: Android mutes the device | emulator: `mMasterMute=true` |
+| `calls-sms-off` | `no_outgoing_calls`, `no_sms` | emulator: restrictions active |
+| `airplane-locked` | `no_airplane_mode` (Android 9+) | emulator: restriction active |
+| `crash-dialogs-off` | `no_system_error_dialogs` (Android 9+): no "keeps stopping" or "isn't responding" dialog | emulator: restriction active |
+| `alerts-off` | the cell broadcast app hidden (the AOSP, Google, Samsung ones), `no_config_cell_broadcasts` | emulator: both apps hidden |
+| `datetime-auto` | the time and the time zone of the network (`setAutoTimeEnabled`), `no_config_date_time` | emulator: restriction active |
+| `proxy` | `setRecommendedGlobalProxy` of `host:port` (the setting `proxy` of Headwind MDM) | emulator: `global_http_proxy_host`; the agent keeps its server with the proxy down |
+| `private-dns` | `setGlobalPrivateDnsModeSpecifiedHost` (Android 10+), off: automatic | emulator: `dns.google`, back to `opportunistic` |
+| `bluetooth-off` | Bluetooth off, `no_bluetooth` | Pixel 3 XL: restriction active, Bluetooth off; removed: restriction gone |
+| `erase-off` | `no_factory_reset` | Pixel 3 XL: restriction active |
+| `wifi-locked` | `no_config_wifi` | Pixel 3 XL: a local restriction of the user, active; removed |
 | `accounts-off` | `no_modify_accounts` | |
 | `users-off` | `no_add_user` | |
 
-The agent always sets `no_safe_boot`. `no_debugging_features`, `no_install_apps` and `no_uninstall_apps` are never offered: they break adb.
+"emulator": an Android 16 emulator (API 36, Google Play image) with the agent `6.40.3-mcloud` (`tests/android_e2e.sh` checks most of them on Android 14, where the audio dump has no master mute: the restriction is checked), "Pixel 3 XL": Android 12. The agent always sets `no_safe_boot`. `no_debugging_features`, `no_install_apps` and `no_uninstall_apps` are never offered: they break adb.
 
-The commands are push messages (MQTT); the agent writes what it did into the device log of Headwind MDM, the admin UI shows it and marks a command delivered by its "Got Push Message". Checked on a Pixel 3 XL, Android 12:
+The commands are push messages (MQTT); the agent writes what it did into the device log of Headwind MDM, the admin UI shows it and marks a command delivered by its "Got Push Message". Checked on a Pixel 3 XL, Android 12, the `mcloud*` ones on the Android 16 emulator:
 
 | Command | Push | Result |
 | --- | --- | --- |
@@ -276,16 +296,32 @@ The commands are push messages (MQTT); the agent writes what it did into the dev
 | Clear the data of an app | `clearAppData` | `clearApplicationUserData`, "cleared" in the log |
 | Uninstall an app | `uninstallApp` | silent; the agent itself is refused |
 | Grant the runtime permissions | `grantPermissions` | `grant`: granted and fixed by the policy; `default`: back to the user (patched: the farm configuration would only reset them) |
+| Take a bug report | `mcloudBugreport` | `requestBugreport`: Android asks in a notification to share it (Share in the session), the agent saves it: `adb pull /sdcard/Android/data/com.hmdm.launcher/files/bugreports/bugreport-<time>.zip` (the path in the log) |
+| Install an app from a URL | `mcloudInstall` | silent install of an https URL, or http with its SHA-256 (checked: a wrong sum is refused); 1 GB at most; not the agent itself. Directly, not through the global proxy |
+| Set the managed configuration of an app | `mcloudAppConfig` | `setApplicationRestrictions` of a JSON object (strings, integers, booleans, string lists, objects); empty: removed |
+| Block the uninstall of apps | `mcloudUninstallBlock` | `setUninstallBlocked` (`block`, `allow`) |
+| Hide or show apps | `mcloudHideApp` | `setApplicationHidden`; not the agent |
+| CA certificate | `mcloudCaCert` | `installCaCert` of a PEM (sent as base64 DER), `remove`, `remove-all` (every user CA); the agent never trusts a user CA |
+| Add or forget a Wi-Fi network | `mcloudWifi` | `addNetwork` (`wpa2`, `wpa3`, `open`, hidden) and connects; `forget`: the networks of the agent. The password is never kept: `***` in the history, not in a set or a schedule |
+| Set or clear an APN | `mcloudApn` | `addOverrideApn` (Android 9+) for the operator of the SIM or MCC+MNC; `clear`: the APNs of the operator |
 | Open a screen | `intent` | an activity by its action, e.g. `android.settings.WIFI_SETTINGS` |
 | Send a broadcast | `broadcast` | action, package, data, extras |
 | Delete a file, a directory; empty a directory | `deleteFile`, `deleteDir`, `purgeDir` | the shared storage (`/sdcard/<path>`), no `..`, never the root |
 | Clear the downloads of the agent | `clearDownloadHistory` | |
 | Exit the kiosk, permissive mode | `exitKiosk`, `permissiveMode` | no effect: the farm configuration has no kiosk |
 | Open the admin screen of the agent | `adminPanel` | opens WITHOUT the password: whoever sees the screen can change the server and clear the restrictions |
-| Release the device | `mcloudRelease` | the device owner removed |
+| Release the device | `mcloudRelease` | the device owner removed, the changes of the presets and commands undone |
 | Any push message | any type | a JSON payload; `mcloudRelease` only by Release |
 
 The history of the commands is kept in memory (the last 300). The agent also starts its services at every start of its process (the patch: a watchdog): `BOOT_COMPLETED` did not reach it once after a reboot on Android 12, and the system launcher of a farm device never starts it.
+
+### Health
+
+The agent `6.40.3-mcloud` reports the health of its device in `custom3` of its device info (every sync and every 15 minutes): `{"mcloud": 1, "temp": <battery, C>, "health": "good|overheat|dead|over_voltage|failure|cold|unknown", "plugged": "ac|usb|wireless|", "charging": <bool>, "voltage": <mV>, "storage_free_mb", "storage_total_mb", "uptime_s"}`. `GET /api/android` has it as `health` with the `problems` of a farm device: a battery at 45 C or more, a battery health other than good, no charger, a battery under 15% that does not charge, less than 1 GB or 5% of free storage. The admin UI shows the temperature and the problems as the state of the device, Problems selects them.
+
+### Power on with the charger
+
+A device that ran flat (a weak USB port, a power cut) waits on its charging screen once the power is back: the bootloader decides it, neither Android nor MDM can. `android/autoboot.sh <serial> on|off` on the host of the device reboots it into its bootloader, sets `fastboot oem off-mode-charge 0` (on: it boots when it gets power) or `1` (off) and boots it again (about a minute out of adb: when nobody uses it). Google Pixel only (another maker with `FORCE=true`, if its bootloader has the command); the Pixel 6 and newer boot with the power already. Samsung has no fastboot: only the Knox policy "Set Power ON when connected to power source" (the Knox Service Plugin) does it. The host needs `fastboot` and the USB permissions of the bootloader. Checked with stubs only so far: try it on one device of each model first.
 
 ## Infrastructure
 
@@ -435,11 +471,12 @@ Per farm (a test farm first):
 
 Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 
-- iOS and Android: the devices with their model, node and location (STF), state, user (STF: free, in use, disconnected), set and the settings on; a filter, the node and the location (S1 selects S1_A1, S1_B2, ...), All, None, Invert, Problems (not managed, left MDM, waiting for sync), Free, Differ from their set. The checked devices are the targets of every action, a click on a device shows its details (Android: its log).
+- iOS and Android: the devices with their model, node and location (STF), state, user (STF: free, in use, disconnected), set and the settings on; a filter, the node and the location (S1 selects S1_A1, S1_B2, ...), All, None, Invert, Problems (not managed, left MDM, waiting for sync, the [health](#health) of Android), Free, Differ from their set. The checked devices are the targets of every action, a click on a device shows its details (Android: its log).
   - Settings: every preset On, Off or "-" (left as it is), with the counts of the selected devices; Apply runs the chosen ones on the selected devices.
   - Commands: every MDM command of iOS of Apple (a hint: what it does, what it needs, its result on a supervised iPhone XR with iOS 18.7.11; `{"$data": "<base64>"}` is data, filled from a file) and every push command of the Android agent; Send runs it on the selected devices, Add to the set puts it into Settings; iOS: Push (wake up).
   - Saved sets: the settings and the commands of Settings saved under a name per platform (kept in `state.json`; a password is never stored: the UI asks for it, a job without it fails that action). Apply runs a set on the selected devices; Assign makes it the set of the selected devices: the table shows the devices whose settings differ from their set, Fix applies the settings of the set to them. The default set of a platform is assigned and applied to every new device (iOS: a new enrollment; Android: a device new to Headwind MDM); a device enrolled again gets its own set.
   - Jobs: every Apply and Send is a job (`POST /api/jobs`, `GET /api/jobs`, `POST /api/jobs/cancel`): the devices in parallel (8 at a time), the actions of a device one by one, a failed action does not stop the next ones; ok, queued (iOS: the device takes the command when it connects), error, skipped, cancelled; the report of every iOS command. Options: a start time, free devices only (each device waits until nobody uses it in STF, checked every 30 s) and the end of the window (the devices still busy then are skipped). In memory, the last 50: a restart of mcloud-mdm drops the jobs that did not finish.
+  - Schedules: a job with "repeat" (every day, every week) from its start, e.g. a nightly reboot on the free devices (`GET /api/schedules`, `POST /api/schedules`, `POST /api/schedules/delete`; kept in `state.json`, their secrets never). A run is due at its time; one missed by more than 10 minutes (or than its window) while mcloud-mdm was down is skipped, not run later in the day. The Jobs tab lists them with their next and last runs.
   - The commands sent with their reports (iOS; `Cleared`: never delivered, NanoMDM clears the queue of a device that enrolls again) or their delivery (Android), the check-in events (iOS) or the device log (Android).
 - Server: the upload of the APNs push certificate and its key, the console of the API of NanoHUB with the DDM declarations (configurations, activations, sets, status) and NanoCMD, the manual enrollment of an Android serial.
 - The names of the devices come from their hosts (`/mdm/enroll?udid=<udid>&name=<name>`, Android: the enrollment), else from STF; the iPhones show their marketing names; the unlock token of `ClearPasscode` is kept and never shown.
