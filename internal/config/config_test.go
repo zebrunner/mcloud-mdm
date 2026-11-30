@@ -159,3 +159,44 @@ func TestHeadwindTLSPin(t *testing.T) {
 		}
 	}
 }
+
+func TestAndroidDeviceSecrets(t *testing.T) {
+	values := valid()
+	values["HMDM_URL"] = "http://mcloud-mdm-hmdm:8080"
+	values["HMDM_PASSWORD"] = "pass"
+	values["HMDM_SHARED_SECRET"] = "0123456789abcdef"
+	c, err := Load(env(values))
+	if err != nil || c.AndroidDeviceKey != "" || c.AndroidSharedOff || c.AndroidMQTTListen != ":1883" ||
+		c.HeadwindMQTTBroker != "mcloud-mdm-hmdm:31000" {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	values["MDM_ANDROID_SHARED_SECRET_ALLOWED"] = "false"
+	if _, err := Load(env(values)); err == nil || !strings.Contains(err.Error(), "MDM_ANDROID_DEVICE_KEY") {
+		t.Errorf("the shared secret off without a device key: %v", err)
+	}
+	values["MDM_ANDROID_DEVICE_KEY"] = "short"
+	values["MDM_ANDROID_DEVICE_KEY_PREVIOUS"] = "short"
+	values["MDM_ANDROID_SHARED_SECRET_ALLOWED"] = "no"
+	values["MDM_ANDROID_MQTT_LISTEN"] = "1883"
+	values["HMDM_MQTT_BROKER"] = "broker"
+	_, err = Load(env(values))
+	for _, name := range []string{"MDM_ANDROID_DEVICE_KEY:", "MDM_ANDROID_DEVICE_KEY_PREVIOUS", "MDM_ANDROID_SHARED_SECRET_ALLOWED",
+		"MDM_ANDROID_MQTT_LISTEN", "HMDM_MQTT_BROKER"} {
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s is not reported: %v", name, err)
+		}
+	}
+	values["MDM_ANDROID_DEVICE_KEY"] = "0123456789abcdef0123456789abcdef"
+	values["MDM_ANDROID_DEVICE_KEY_PREVIOUS"] = "0123456789abcdef0123456789abcdef"
+	values["MDM_ANDROID_SHARED_SECRET_ALLOWED"] = "false"
+	values["MDM_ANDROID_MQTT_LISTEN"] = ""
+	values["HMDM_MQTT_BROKER"] = "10.0.0.5:1883"
+	if _, err := Load(env(values)); err == nil || !strings.Contains(err.Error(), "MDM_ANDROID_DEVICE_KEY_PREVIOUS") {
+		t.Errorf("the same key twice: %v", err)
+	}
+	values["MDM_ANDROID_DEVICE_KEY_PREVIOUS"] = ""
+	c, err = Load(env(values))
+	if err != nil || !c.AndroidSharedOff || c.AndroidMQTTListen != ":1883" || c.HeadwindMQTTBroker != "10.0.0.5:1883" {
+		t.Errorf("valid: %+v %v", c, err)
+	}
+}
