@@ -70,6 +70,6 @@ AGENT_KEYSTORE ?=
 agent: ## the Android agent bin/mcloud-mdm-agent.apk: make agent AGENT_KEYSTORE=<keystore> AGENT_KEYSTORE_PASSWORD=<pass>
 	@[[ -f "$(AGENT_KEYSTORE)" && -n "$$AGENT_KEYSTORE_PASSWORD" ]] || \
 	  { echo "make agent AGENT_KEYSTORE=<keystore> AGENT_KEYSTORE_PASSWORD=<password>: the signing key is required"; exit 1; }
-	docker buildx build --platform linux/amd64 --progress=plain \
+	docker buildx build --platform linux/amd64 --progress=plain --no-cache-filter sign \
 	  --secret id=agent_keystore,src=$(AGENT_KEYSTORE) --secret id=agent_keystore_password,env=AGENT_KEYSTORE_PASSWORD \
 	  --output type=local,dest=bin android/agent
