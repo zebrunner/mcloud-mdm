@@ -80,6 +80,27 @@ device_log_has() {
   admin GET "/api/android/log?serial=${SERIAL}" | grep -qF "$1"
 }
 
+# restricted <restriction>: the user restriction is in effect on the device (dumpsys user: the same on Android 14 and
+# 16, the dump of the device policy is not)
+# called by wait_for
+# shellcheck disable=SC2329
+restricted() {
+  adb -s "$SERIAL" shell dumpsys user | tr -d '\r' | grep -qx "[[:space:]]*$1"
+}
+
+# muted: the device is muted (its master mute where the audio dump shows it, Android 16; else its restriction)
+# called by wait_for
+# shellcheck disable=SC2329
+muted() {
+  local audio
+  audio="$(adb -s "$SERIAL" shell dumpsys audio)"
+  if grep -q mMasterMute <<< "$audio"; then
+    grep -q "mMasterMute=true" <<< "$audio"
+  else
+    restricted disallow_unmute_device
+  fi
+}
+
 # dpm_has <text>: the device policy dump of the device has the text
 # called by wait_for
 # shellcheck disable=SC2329
@@ -206,8 +227,8 @@ check_contains "the preset proxy" '"ok":true' "$(preset proxy true '{"proxy":"10
 check_contains "a wrong proxy is refused" "host:port" "$(preset proxy true '{"proxy":"no port"}')"
 run_check "stay awake while charging" wait_for 120 setting_is global stay_on_while_plugged_in 7
 run_check "no lock screen" wait_for 60 shell_has true locksettings get-disabled
-run_check "the device is muted (disallow_unmute_device)" wait_for 60 shell_has "mMasterMute=true" dumpsys audio
-run_check "no calls, no SMS" wait_for 60 dpm_has userRestriction_no_sms
+run_check "the device is muted (disallow_unmute_device)" wait_for 60 muted
+run_check "no calls, no SMS" wait_for 60 restricted no_sms
 run_check "the freeze period of the system updates" wait_for 60 dpm_has "freezes: ["
 run_check "the global proxy" wait_for 60 setting_is global global_http_proxy_host 10.0.2.2
 if [[ -n "$alerts" ]]; then

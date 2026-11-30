@@ -141,10 +141,36 @@ index 5108d5b..d5b193b 100644
              connection.setRequestMethod("GET");
              connection.setRequestProperty("Accept-Encoding", "identity");
 diff --git a/app/src/main/java/com/hmdm/launcher/helper/ConfigUpdater.java b/app/src/main/java/com/hmdm/launcher/helper/ConfigUpdater.java
-index d935f09..6787123 100644
+index d935f09..97ef9dc 100644
 --- a/app/src/main/java/com/hmdm/launcher/helper/ConfigUpdater.java
 +++ b/app/src/main/java/com/hmdm/launcher/helper/ConfigUpdater.java
-@@ -163,6 +163,8 @@ public class ConfigUpdater {
+@@ -82,6 +82,8 @@ public class ConfigUpdater {
+     };
+
+     private boolean configInitializing;
++    // MCloud: an update asked for during the fetch of the configuration
++    private boolean pendingUpdate;
+     private Context context;
+     private UINotifier uiNotifier;
+     private SettingsHelper settingsHelper;
+@@ -131,6 +133,8 @@ public class ConfigUpdater {
+     public void updateConfig(final Context context, final UINotifier uiNotifier, final boolean userInteraction) {
+         if ( configInitializing ) {
+             Log.i(Const.LOG_TAG, "updateConfig(): configInitializing=true, exiting");
++            // MCloud: the push of a newer configuration (a job of several presets) must not be lost: fetch again
++            pendingUpdate = true;
+             return;
+         }
+
+@@ -159,10 +163,16 @@ public class ConfigUpdater {
+                 super.onPostExecute( result );
+                 configInitializing = false;
+                 Log.i(Const.LOG_TAG, "updateConfig(): set configInitializing=false after getting config");
++                if (pendingUpdate) {
++                    pendingUpdate = false;
++                    handler.post(() -> updateConfig(context, uiNotifier, userInteraction));
++                }
+
                  switch ( result ) {
                      case Const.TASK_SUCCESS:
                          RemoteLogger.log(context, Const.LOG_INFO, "Configuration updated");
@@ -153,7 +179,7 @@ index d935f09..6787123 100644
                          updateRemoteLogConfig();
                          break;
                      case Const.TASK_ERROR:
-@@ -203,7 +205,10 @@ public class ConfigUpdater {
+@@ -203,7 +213,10 @@ public class ConfigUpdater {
      }
 
      private void lockBackOnFailure() {
@@ -165,7 +191,7 @@ index d935f09..6787123 100644
      }
 
      public void skipConfigLoad() {
-@@ -1176,11 +1181,11 @@ public class ConfigUpdater {
+@@ -1176,11 +1189,11 @@ public class ConfigUpdater {
 
          try {
              Log.d(Const.LOG_TAG, "Install completion receiver registered");
