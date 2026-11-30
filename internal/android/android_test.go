@@ -28,7 +28,7 @@ func newFake() *fake {
 	f := &fake{configs: map[int]map[string]any{}, apps: map[int][]map[string]any{}, devices: map[string]*headwind.Device{}, nextID: 10}
 	f.configs[1] = map[string]any{"id": 1.0, "name": "Common - Minimal", "appPermissions": "GRANTALL", "password": "12345678"}
 	f.apps[1] = []map[string]any{
-		{"pkg": AgentPackage, "selected": true, "action": 1.0, "url": "https://h-mdm.com/files/hmdm-6.40-os.apk"},
+		{"id": 101.0, "pkg": AgentPackage, "selected": true, "action": 1.0, "url": "https://h-mdm.com/files/hmdm-6.40-os.apk"},
 		{"pkg": "com.hmdm.pager", "selected": true, "action": 1.0, "url": "https://h-mdm.com/files/pager-1.02.apk"},
 		{"pkg": "com.android.chrome", "selected": false, "action": 1.0},
 	}
@@ -282,7 +282,7 @@ func TestPresets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"bluetooth-off", "erase-off", "swupdate-postpone"} {
-		if err := m.SetPreset("SER001", name, true); err != nil {
+		if err := m.SetPreset("SER001", name, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -300,17 +300,17 @@ func TestPresets(t *testing.T) {
 	if d, err := m.Device("NOPE01"); err != nil || d != nil {
 		t.Errorf("unknown device: %+v %v", d, err)
 	}
-	if err := m.SetPreset("SER001", "bluetooth-off", false); err != nil {
+	if err := m.SetPreset("SER001", "bluetooth-off", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	cfg = f.configs[f.devices["SER001"].ConfigurationID]
 	if cfg["restrictions"] != "no_factory_reset" || cfg["bluetooth"] != nil {
 		t.Errorf("off: %v", cfg)
 	}
-	if err := m.SetPreset("SER001", "no-such", true); err == nil {
+	if err := m.SetPreset("SER001", "no-such", true, nil); err == nil {
 		t.Error("an unknown preset is accepted")
 	}
-	if err := m.SetPreset("SER002", "erase-off", true); err == nil {
+	if err := m.SetPreset("SER002", "erase-off", true, nil); err == nil {
 		t.Error("an unknown device is accepted")
 	}
 }

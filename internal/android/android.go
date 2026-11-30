@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,7 +35,8 @@ const (
 // serialPattern: the adb serials (USB) and ip:port of adb over Wi-Fi are not device IDs of the agent
 var serialPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{4,64}$`)
 
-// Preset is a policy of the configuration of a device: user restrictions of Android and fields of Headwind MDM.
+// Preset is a policy of the configuration of a device: user restrictions of Android, fields of Headwind MDM and
+// settings of the agent (the applicationSettings of AgentPackage in the configuration).
 type Preset struct {
 	Name         string         `json:"name"`
 	Title        string         `json:"title"`
@@ -42,17 +44,135 @@ type Preset struct {
 	Restrictions []string       `json:"restrictions,omitempty"`
 	On           map[string]any `json:"-"`
 	Off          map[string]any `json:"-"`
+	// Settings are the settings of the agent when the preset is on, SettingsOff when it is off: "{<param>}" is the
+	// value of the parameter, "{today}" the day the preset is turned on (MM-DD)
+	Settings    map[string]string `json:"-"`
+	SettingsOff map[string]string `json:"-"`
+	// Params are the parameters of the preset the admin UI asks for (Param of the commands)
+	Params []string `json:"params,omitempty"`
+	// ParamHints describe the parameters (their placeholders in the admin UI)
+	ParamHints map[string]string `json:"param_hints,omitempty"`
+	// Agent is the oldest agent that applies the preset (its settings): an older one is refused
+	Agent string `json:"agent,omitempty"`
 }
 
-// Presets of the Android devices, checked on a Pixel 3 XL (Android 12). DISALLOW_DEBUGGING_FEATURES,
-// DISALLOW_INSTALL_APPS and DISALLOW_UNINSTALL_APPS are never offered: they break adb and the farm. The agent always
-// sets DISALLOW_SAFE_BOOT itself: safe mode would stop it.
+// PolicyAgent is the first agent with the policies and the commands of mcloud-mdm (the settings "mcloud.*").
+const PolicyAgent = "6.40.3"
+
+// Presets of the Android devices, checked on a Pixel 3 XL (Android 12) and an Android 16 emulator.
+// DISALLOW_DEBUGGING_FEATURES, DISALLOW_INSTALL_APPS and DISALLOW_UNINSTALL_APPS are never offered: they break adb
+// and the farm. The agent always sets DISALLOW_SAFE_BOOT itself: safe mode would stop it.
 var Presets = []*Preset{
 	{
 		Name: "swupdate-postpone", Title: "Postpone system updates (30 days)",
 		Hint: "SystemUpdatePolicy postpone: Android does not install an OTA update for 30 days after it is found " +
 			"(then the user may install it). Security updates of the Play system are not affected.",
 		On: map[string]any{"systemUpdateType": 3}, Off: map[string]any{"systemUpdateType": 0},
+	},
+	{
+		Name: "swupdate-freeze", Title: "Freeze system updates (90 days a year)",
+		Hint: "A freeze period of SystemUpdatePolicy: no OTA update at all for 90 days from the day the preset is " +
+			"turned on, again every year on the same days (with Postpone: 30 more days after the freeze). Android " +
+			"allows 90 days at most and 60 days between two freeze periods: turned on again too early it is refused " +
+			"(the device log tells it). Without Postpone the policy outside of the freeze is postpone too.",
+		Settings: map[string]string{"mcloud.freeze": "{today}"}, SettingsOff: map[string]string{"mcloud.freeze": "0"},
+		Agent: PolicyAgent,
+	},
+	{
+		Name: "playstore-off", Title: "Hide Google Play (no app updates)",
+		Hint: "The Play Store app is hidden (setApplicationHidden): it updates no app (Chrome, WebView, the apps under " +
+			"test keep their versions) and nobody opens it. Google Play services keep working. Do not use it when " +
+			"tests install apps from Google Play.",
+		Settings: map[string]string{"mcloud.hidePlayStore": "1"}, SettingsOff: map[string]string{"mcloud.hidePlayStore": "0"},
+		Agent: PolicyAgent,
+	},
+	{
+		Name: "screen-on", Title: "Keep the screen on while charging",
+		Hint: "Stay awake (STAY_ON_WHILE_PLUGGED_IN, any charger): the screen never turns off while the device " +
+			"is plugged in, like the developer option. Off: the screen turns off by its timeout again.",
+		Settings: map[string]string{"mcloud.stayOn": "1"}, SettingsOff: map[string]string{"mcloud.stayOn": "0"},
+		Agent: PolicyAgent,
+	},
+	{
+		Name: "keyguard-off", Title: "No lock screen",
+		Hint: "setKeyguardDisabled: the device opens without a swipe after the screen turns on or a reboot. Only " +
+			"without a PIN or a password (Android keeps a secure lock screen: the device log tells it).",
+		Settings: map[string]string{"mcloud.keyguardOff": "1"}, SettingsOff: map[string]string{"mcloud.keyguardOff": "0"},
+		Agent: PolicyAgent,
+	},
+	{
+		Name: "lockscreen-info", Title: "Show the name of the device on the lock screen",
+		Hint: "setDeviceOwnerLockScreenInfo: a text on the lock screen, e.g. the name of the device and its " +
+			"location for the people of the lab. %DESCRIPTION% is the name of the device, %NUMBER% its serial " +
+			"(Headwind MDM fills them in). Not shown with No lock screen.",
+		Params:     []string{"text"},
+		ParamHints: map[string]string{"text": "text (empty: " + defaultLockText + ")"},
+		Settings:   map[string]string{"mcloud.lockInfo": "{text}"}, SettingsOff: map[string]string{"mcloud.lockInfo": "0"},
+		Agent: PolicyAgent,
+	},
+	{
+		Name: "muted", Title: "Mute the device",
+		Hint: "DISALLOW_UNMUTE_DEVICE (disallow_unmute_device): Android mutes the device and nobody unmutes it: no ring, " +
+			"no sound of the tests in the lab. Do not use it when tests check the audio.",
+		Restrictions: []string{"disallow_unmute_device"},
+	},
+	{
+		Name: "calls-sms-off", Title: "Forbid calls and SMS",
+		Hint: "DISALLOW_OUTGOING_CALLS and DISALLOW_SMS (no_outgoing_calls, no_sms): a test cannot call or text from " +
+			"the SIM of the device (costs, premium numbers). Emergency calls stay possible.",
+		Restrictions: []string{"no_outgoing_calls", "no_sms"},
+	},
+	{
+		Name: "airplane-locked", Title: "Forbid the airplane mode",
+		Hint: "DISALLOW_AIRPLANE_MODE (no_airplane_mode, Android 9+): a test cannot cut the device off its network " +
+			"(and MDM, and the session of MCloud over Wi-Fi).",
+		Restrictions: []string{"no_airplane_mode"},
+	},
+	{
+		Name: "crash-dialogs-off", Title: "Hide the crash dialogs",
+		Hint: "DISALLOW_SYSTEM_ERROR_DIALOGS (no_system_error_dialogs, Android 9+): \"App keeps stopping\" and \"App " +
+			"isn't responding\" dialogs no longer block the next tests; the app is closed as if the user chose it. " +
+			"Do not use it when tests check those dialogs.",
+		Restrictions: []string{"no_system_error_dialogs"},
+	},
+	{
+		Name: "alerts-off", Title: "No emergency and operator alerts",
+		Hint: "Hides the app of the cell broadcasts (emergency, presidential, amber alerts and the messages of the " +
+			"operator: their full screen popups and sounds break the tests) and locks their settings " +
+			"(no_config_cell_broadcasts). Only for the devices of a lab: nobody sees an alert on them.",
+		Restrictions: []string{"no_config_cell_broadcasts"},
+		Settings:     map[string]string{"mcloud.hideAlerts": "1"}, SettingsOff: map[string]string{"mcloud.hideAlerts": "0"},
+		Agent: PolicyAgent,
+	},
+	{
+		Name: "datetime-auto", Title: "Network time and time zone, locked",
+		Hint: "Turns the automatic date, time and time zone on and locks them (no_config_date_time): a test that " +
+			"changed the clock cannot leave the device with a wrong date (TLS errors, expired certificates). Do " +
+			"not use it when tests change the date.",
+		Restrictions: []string{"no_config_date_time"},
+		Settings:     map[string]string{"mcloud.autoTime": "1"}, SettingsOff: map[string]string{"mcloud.autoTime": "0"},
+		Agent: PolicyAgent,
+	},
+	{
+		Name: "proxy", Title: "Global HTTP proxy",
+		Hint: "setRecommendedGlobalProxy: the browsers and most apps send their HTTP(S) through host:port (e.g. " +
+			"mitmproxy or Charles to record the traffic of the tests; install its CA with the command CA " +
+			"certificate). Apps may ignore it. The agent reaches its server directly (6.40.3-mcloud+; an older one " +
+			"would lose MDM with a proxy that is down). Off: no proxy.",
+		Params:     []string{"proxy"},
+		ParamHints: map[string]string{"proxy": "host:port"},
+		Settings:   map[string]string{"proxy": "{proxy}"}, SettingsOff: map[string]string{"proxy": "0"},
+		Agent: PolicyAgent,
+	},
+	{
+		Name: "private-dns", Title: "Private DNS (DNS over TLS)",
+		Hint: "setGlobalPrivateDnsModeSpecifiedHost (Android 10+): every DNS query of the device goes to the host " +
+			"over TLS, e.g. a DNS of the lab that blocks ads or resolves test hosts. The device checks the host " +
+			"first and refuses one that does not serve DNS over TLS (the device log tells it). Off: automatic.",
+		Params:     []string{"host"},
+		ParamHints: map[string]string{"host": "DNS over TLS host"},
+		Settings:   map[string]string{"mcloud.privateDns": "{host}"}, SettingsOff: map[string]string{"mcloud.privateDns": "auto"},
+		Agent: PolicyAgent,
 	},
 	{
 		Name: "bluetooth-off", Title: "Turn Bluetooth off and lock it",
@@ -84,6 +204,9 @@ var Presets = []*Preset{
 		Restrictions: []string{"no_add_user"},
 	},
 }
+
+// defaultLockText is the text of lockscreen-info without a parameter: Headwind MDM fills the name and the serial in
+const defaultLockText = "%DESCRIPTION% (%NUMBER%)"
 
 // preset is the preset of the name, nil if there is none.
 func preset(name string) *Preset {
@@ -118,7 +241,18 @@ type Manager struct {
 	changed map[string]time.Time
 	// history is the last commands sent, the newest first (memory only: the device log has the results)
 	history []Sent
+	// settings caches the settings of the agent in the configurations by their ID: the search of Headwind MDM
+	// has none, a configuration read by its ID has them
+	settings map[int]cachedSettings
 }
+
+type cachedSettings struct {
+	values map[string]string
+	at     time.Time
+}
+
+// settingsTTL: the settings of the agent are read again after it (an admin of Headwind MDM may change them)
+const settingsTTL = 2 * time.Minute
 
 // Setup is what a device host needs to enroll a device over adb. The secret is the token of the agent too: whoever
 // has it may set the agent up again or release the device over adb, so only the hosts (MDM_ENROLL_TOKEN) get it.
@@ -358,6 +492,9 @@ type Device struct {
 	// MDM_ANDROID_DEVICE_KEY_PREVIOUS: set it up again), shared (the shared secret) or unknown (not seen yet)
 	Auth       string `json:"auth"`
 	AuthSeenAt string `json:"auth_seen_at,omitempty"`
+	// Health is what the agent (6.40.3-mcloud+) reports of the battery and the storage, Problems what is wrong
+	Health   *Health  `json:"health,omitempty"`
+	Problems []string `json:"problems,omitempty"`
 }
 
 // Device is the device of the serial, nil when Headwind MDM does not know it.
@@ -388,12 +525,19 @@ func (m *Manager) Devices() ([]Device, error) {
 	for _, c := range configs {
 		byID[c.ID()] = c
 	}
+	var ids []int
+	for _, d := range devices {
+		if cfg := byID[d.ConfigurationID]; cfg != nil && cfg.Name() == configPrefix+d.Number {
+			ids = append(ids, cfg.ID())
+		}
+	}
+	settings := m.agentSettings(ids)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []Device{}
 	for _, d := range devices {
 		cfg := byID[d.ConfigurationID]
-		v := Device{Serial: d.Number, Name: d.Description, Status: d.StatusCode, Agent: d.LauncherVersion,
+		v := Device{Serial: d.Number, Name: d.Description, Status: d.StatusCode, Agent: d.AppVersion(AgentPackage),
 			Presets: map[string]bool{}, Unmanaged: cfg == nil || cfg.Name() != configPrefix+d.Number}
 		if d.Info != nil {
 			v.Model, v.OSVersion, v.Battery, v.Owner = d.Info.Model, d.Info.AndroidVersion, d.Info.BatteryLevel, d.Info.MdmMode
@@ -404,8 +548,13 @@ func (m *Manager) Devices() ([]Device, error) {
 			v.LastSyncAt = synced.Format(time.RFC3339)
 		}
 		if cfg != nil {
+			values, known := settings[cfg.ID()]
 			for _, p := range Presets {
-				v.Presets[p.Name] = presetOn(cfg, p)
+				// the state of a preset with settings is unknown until they are read: no key, "?" in the UI
+				if len(p.Settings) > 0 && !known {
+					continue
+				}
+				v.Presets[p.Name] = presetOn(cfg, values, p)
 			}
 			v.Restriction, _ = cfg["restrictions"].(string)
 		}
@@ -418,10 +567,61 @@ func (m *Manager) Devices() ([]Device, error) {
 				v.Auth, v.AuthSeenAt = string(seen.Mode), seen.LastSeenAt
 			}
 		}
+		v.Health = ParseHealth(d.Custom3)
+		if !v.Unmanaged {
+			v.Problems = v.Health.Problems(v.Battery)
+		}
 		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Serial < out[j].Serial })
 	return out, nil
+}
+
+// agentSettings are the settings of the agent in the configurations of the IDs: the cached ones, the others read
+// (8 at a time); a configuration that cannot be read is missing
+func (m *Manager) agentSettings(ids []int) map[int]map[string]string {
+	out := map[int]map[string]string{}
+	var stale []int
+	m.mu.Lock()
+	for _, id := range ids {
+		if c, ok := m.settings[id]; ok && m.now().Sub(c.at) < settingsTTL {
+			out[id] = c.values
+		} else {
+			stale = append(stale, id)
+		}
+	}
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	var lock sync.Mutex
+	sem := make(chan struct{}, 8)
+	for _, id := range stale {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			cfg, err := m.HW.ConfigurationSettings(id)
+			if err != nil {
+				return
+			}
+			values := cfg.AppSettings(AgentPackage)
+			m.cacheSettings(id, values)
+			lock.Lock()
+			out[id] = values
+			lock.Unlock()
+		}(id)
+	}
+	wg.Wait()
+	return out
+}
+
+func (m *Manager) cacheSettings(id int, values map[string]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.settings == nil {
+		m.settings = map[int]cachedSettings{}
+	}
+	m.settings[id] = cachedSettings{values: values, at: m.now()}
 }
 
 func restrictionList(cfg headwind.Config) []string {
@@ -435,7 +635,7 @@ func restrictionList(cfg headwind.Config) []string {
 	return out
 }
 
-func presetOn(cfg headwind.Config, p *Preset) bool {
+func presetOn(cfg headwind.Config, settings map[string]string, p *Preset) bool {
 	have := restrictionList(cfg)
 	for _, r := range p.Restrictions {
 		if !slices.Contains(have, r) {
@@ -444,6 +644,14 @@ func presetOn(cfg headwind.Config, p *Preset) bool {
 	}
 	for k, v := range p.On {
 		if !same(cfg[k], v) {
+			return false
+		}
+	}
+	for k, v := range p.Settings {
+		value, ok := settings[k]
+		// a value of a parameter or of the day: any value but the one of off
+		if !ok || value == "" || (strings.Contains(v, "{") && value == p.SettingsOff[k]) ||
+			(!strings.Contains(v, "{") && value != v) {
 			return false
 		}
 	}
@@ -457,11 +665,100 @@ func same(got, want any) bool {
 	return string(a) == string(b)
 }
 
-// SetPreset turns the preset of the device on or off in its configuration; Headwind MDM pushes the change.
-func (m *Manager) SetPreset(serial, name string, on bool) error {
+var (
+	proxyPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}$`)
+	hostPattern  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`)
+)
+
+// presetParam validates a parameter of a preset
+func presetParam(key, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	switch key {
+	case "text":
+		if value == "" {
+			return defaultLockText, nil
+		}
+		if len(value) > 200 || strings.IndexFunc(value, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return "", errors.New("text: 200 characters at most, one line")
+		}
+	case "proxy":
+		if !proxyPattern.MatchString(value) {
+			return "", fmt.Errorf("proxy %q: host:port", value)
+		}
+		if port, _ := strconv.Atoi(value[strings.LastIndex(value, ":")+1:]); port < 1 || port > 65535 {
+			return "", fmt.Errorf("proxy %q: a port 1-65535", value)
+		}
+	case "host":
+		if len(value) > 253 || !hostPattern.MatchString(value) {
+			return "", fmt.Errorf("host %q: a DNS name, e.g. dns.example.com", value)
+		}
+	default:
+		return "", fmt.Errorf("unknown parameter %q", key)
+	}
+	return value, nil
+}
+
+// AgentAtLeast reports an agent version (6.40.3-mcloud) at least the version (6.40.3); an unknown one (the agent did
+// not synchronize yet) passes.
+func AgentAtLeast(have, want string) bool {
+	if have == "" {
+		return true
+	}
+	parse := func(v string) []int {
+		var out []int
+		for _, part := range strings.Split(strings.SplitN(v, "-", 2)[0], ".") {
+			n, err := strconv.Atoi(part)
+			if err != nil {
+				break
+			}
+			out = append(out, n)
+		}
+		return out
+	}
+	a, b := parse(have), parse(want)
+	for i := range b {
+		if i >= len(a) || a[i] < b[i] {
+			return false
+		}
+		if a[i] > b[i] {
+			return true
+		}
+	}
+	return true
+}
+
+// CheckPreset validates a preset and its parameters before a job runs it.
+func CheckPreset(name string, on bool, params map[string]string) error {
+	p := preset(name)
+	if p == nil {
+		return fmt.Errorf("no Android preset %q", name)
+	}
+	if on {
+		for _, key := range p.Params {
+			if _, err := presetParam(key, params[key]); err != nil {
+				return fmt.Errorf("%s: %w", p.Title, err)
+			}
+		}
+	}
+	return nil
+}
+
+// SetPreset turns the preset of the device on or off in its configuration (on with its parameters); Headwind MDM
+// pushes the change.
+func (m *Manager) SetPreset(serial, name string, on bool, params map[string]string) error {
 	p := preset(name)
 	if p == nil {
 		return fmt.Errorf("no preset %q", name)
+	}
+	values := map[string]string{"today": m.now().Format("01-02")}
+	if on {
+		for _, key := range p.Params {
+			v, err := presetParam(key, params[key])
+			if err != nil {
+				return err
+			}
+			values[key] = v
+		}
 	}
 	dev, err := m.HW.Device(serial)
 	if err != nil {
@@ -469,6 +766,10 @@ func (m *Manager) SetPreset(serial, name string, on bool) error {
 	}
 	if dev == nil {
 		return fmt.Errorf("%s is not an Android device of the server", serial)
+	}
+	if have := dev.AppVersion(AgentPackage); p.Agent != "" && !AgentAtLeast(have, p.Agent) {
+		return fmt.Errorf("%s needs the agent %s-mcloud+, the device has %s: update it (./zebrunner.sh mdm enroll)",
+			p.Title, p.Agent, have)
 	}
 	cfg, err := m.HW.Configuration(dev.ConfigurationID)
 	if err != nil {
@@ -485,16 +786,33 @@ func (m *Manager) SetPreset(serial, name string, on bool) error {
 		}
 	}
 	cfg["restrictions"] = strings.Join(have, ",")
-	values := p.Off
+	fields := p.Off
 	if on {
-		values = p.On
+		fields = p.On
 	}
-	for k, v := range values {
+	for k, v := range fields {
 		cfg[k] = v
+	}
+	settings := p.SettingsOff
+	if on {
+		settings = p.Settings
+	}
+	if len(settings) > 0 {
+		appID := cfg.AppID(AgentPackage)
+		if appID == 0 {
+			return fmt.Errorf("the configuration of %s has no agent (%s): enroll it again", serial, AgentPackage)
+		}
+		for k, v := range settings {
+			for key, value := range values {
+				v = strings.ReplaceAll(v, "{"+key+"}", value)
+			}
+			cfg.SetAppSetting(appID, AgentPackage, k, v, m.now())
+		}
 	}
 	if err := m.HW.SaveConfiguration(cfg); err != nil {
 		return err
 	}
+	m.cacheSettings(cfg.ID(), cfg.AppSettings(AgentPackage))
 	m.mu.Lock()
 	if m.changed == nil {
 		m.changed = map[string]time.Time{}

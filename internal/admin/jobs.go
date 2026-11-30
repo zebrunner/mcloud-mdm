@@ -195,8 +195,8 @@ func (s *Server) checkActions(platform string, actions []state.Action) error {
 				if _, ok := profile.FindPreset(a.Name); !ok {
 					return fmt.Errorf("no iOS preset %q", a.Name)
 				}
-			} else if !slices.ContainsFunc(android.Presets, func(p *android.Preset) bool { return p.Name == a.Name }) {
-				return fmt.Errorf("no Android preset %q", a.Name)
+			} else if err := android.CheckPreset(a.Name, a.On, a.Params); err != nil {
+				return err
 			}
 		case "command":
 			if a.Name == "" {
@@ -482,7 +482,7 @@ func (s *Server) removePreset(udid string, p *profile.Preset) (status, output, u
 func (s *Server) androidAction(serial string, a state.Action) (status, output string) {
 	var err error
 	if a.Kind == "preset" {
-		err = s.Android.SetPreset(serial, a.Name, a.On)
+		err = s.Android.SetPreset(serial, a.Name, a.On, a.Params)
 	} else {
 		err = s.Android.Send(serial, a.Name, a.Params)
 	}
