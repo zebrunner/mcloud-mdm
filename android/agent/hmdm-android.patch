@@ -216,10 +216,10 @@ index 8d9a16f..45682e5 100644
 
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Commands.java b/app/src/main/java/com/hmdm/launcher/mcloud/Commands.java
 new file mode 100644
-index 0000000..d820f36
+index 0000000..bc8e8e6
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Commands.java
-@@ -0,0 +1,588 @@
+@@ -0,0 +1,589 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.app.PendingIntent;
@@ -645,7 +645,8 @@ index 0000000..d820f36
 +
 +    // download saves the URL into the file and returns its SHA-256 (hex)
 +    static String download(String url, File file) throws Exception {
-+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
++        // directly: the global proxy of the tests may be down or intercept TLS with a CA the agent never trusts
++        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(java.net.Proxy.NO_PROXY);
 +        c.setConnectTimeout(30000);
 +        c.setReadTimeout(DOWNLOAD_TIMEOUT_MS);
 +        c.setInstanceFollowRedirects(true);
@@ -1139,10 +1140,10 @@ index 0000000..a1521e2
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java b/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java
 new file mode 100644
-index 0000000..b432408
+index 0000000..d9c98b5
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,374 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.app.admin.DevicePolicyManager;
@@ -1308,8 +1309,15 @@ index 0000000..b432408
 +
 +    /** systemUpdate sets the system update policy of the configuration with the freeze period of the preset. */
 +    public static void systemUpdate(Context context, ServerConfig config) {
-+        String freeze = SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), FREEZE);
 +        Integer type = config.getSystemUpdateType();
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
++            // no freeze periods before Android 9: the policy of Headwind MDM alone
++            if (type != null) {
++                Utils.setSystemUpdatePolicy(context, type, config.getSystemUpdateFrom(), config.getSystemUpdateTo());
++            }
++            return;
++        }
++        String freeze = SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), FREEZE);
 +        if (type == null && freeze == null) {
 +            return;
 +        }

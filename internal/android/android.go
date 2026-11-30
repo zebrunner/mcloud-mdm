@@ -600,12 +600,12 @@ func (m *Manager) agentSettings(ids []int) map[int]map[string]string {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			started := m.now()
 			cfg, err := m.HW.ConfigurationSettings(id)
 			if err != nil {
 				return
 			}
-			values := cfg.AppSettings(AgentPackage)
-			m.cacheSettings(id, values)
+			values := m.cacheSettings(id, cfg.AppSettings(AgentPackage), started)
 			lock.Lock()
 			out[id] = values
 			lock.Unlock()
@@ -615,13 +615,19 @@ func (m *Manager) agentSettings(ids []int) map[int]map[string]string {
 	return out
 }
 
-func (m *Manager) cacheSettings(id int, values map[string]string) {
+// cacheSettings keeps the settings read at the time unless newer ones were cached meanwhile (a SetPreset during the
+// read), and returns the cached ones
+func (m *Manager) cacheSettings(id int, values map[string]string, at time.Time) map[string]string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.settings == nil {
 		m.settings = map[int]cachedSettings{}
 	}
-	m.settings[id] = cachedSettings{values: values, at: m.now()}
+	if c, ok := m.settings[id]; ok && c.at.After(at) {
+		return c.values
+	}
+	m.settings[id] = cachedSettings{values: values, at: at}
+	return values
 }
 
 func restrictionList(cfg headwind.Config) []string {
@@ -699,7 +705,7 @@ func presetParam(key, value string) (string, error) {
 }
 
 // AgentAtLeast reports an agent version (6.40.3-mcloud) at least the version (6.40.3); an unknown one (the agent did
-// not synchronize yet) passes.
+// not synchronize yet: the set of its enrollment runs at once) passes.
 func AgentAtLeast(have, want string) bool {
 	if have == "" {
 		return true
@@ -802,7 +808,12 @@ func (m *Manager) SetPreset(serial, name string, on bool, params map[string]stri
 		if appID == 0 {
 			return fmt.Errorf("the configuration of %s has no agent (%s): enroll it again", serial, AgentPackage)
 		}
+		have := cfg.AppSettings(AgentPackage)
 		for k, v := range settings {
+			// on again (a set, a schedule): the day of an active freeze stays, a new one would be refused by Android
+			if old := have[k]; on && strings.Contains(v, "{today}") && old != "" && old != p.SettingsOff[k] {
+				continue
+			}
 			for key, value := range values {
 				v = strings.ReplaceAll(v, "{"+key+"}", value)
 			}
@@ -812,7 +823,7 @@ func (m *Manager) SetPreset(serial, name string, on bool, params map[string]stri
 	if err := m.HW.SaveConfiguration(cfg); err != nil {
 		return err
 	}
-	m.cacheSettings(cfg.ID(), cfg.AppSettings(AgentPackage))
+	m.cacheSettings(cfg.ID(), cfg.AppSettings(AgentPackage), m.now())
 	m.mu.Lock()
 	if m.changed == nil {
 		m.changed = map[string]time.Time{}

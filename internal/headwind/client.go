@@ -55,23 +55,27 @@ type DeviceInfo struct {
 	KioskMode       bool   `json:"kioskMode"`
 	DefaultLauncher bool   `json:"defaultLauncher"`
 	// Applications are the installed versions of the apps of the configuration (the agent among them)
-	Applications []struct {
-		Pkg     string `json:"pkg"`
-		Version string `json:"version"`
-	} `json:"applications,omitempty"`
+	Applications []InstalledApp `json:"applications,omitempty"`
 }
 
-// AppVersion is the installed version of the app the device reports, else launcherVersion for the agent (the
-// version of its configuration, not the installed one: 6.40 for every 6.40.x-mcloud).
+// InstalledApp is an app of the configuration installed on the device.
+type InstalledApp struct {
+	Pkg     string `json:"pkg"`
+	Version string `json:"version"`
+}
+
+// AppVersion is the installed version of the app the device reports, empty before its first sync. Not
+// launcherVersion: the version of the agent in its configuration (6.40 for every 6.40.x-mcloud), known before the
+// device reports anything.
 func (d *Device) AppVersion(pkg string) string {
 	if d.Info != nil {
 		for _, a := range d.Info.Applications {
-			if a.Pkg == pkg && a.Version != "" {
+			if a.Pkg == pkg {
 				return a.Version
 			}
 		}
 	}
-	return d.LauncherVersion
+	return ""
 }
 
 // Config is a configuration of Headwind MDM as it is: many fields, mcloud-mdm sets its own ones by key.
