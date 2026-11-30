@@ -90,7 +90,8 @@ headwind_ready() {
 
 section "the stack"
 mkdir -p "${STACK}/ssl" "${STACK}/android"
-cp tests/android_e2e/compose.yml tests/android_e2e/nginx.conf android/hmdm-entrypoint.sh android/hmdm-init.sh "$STACK/"
+cp tests/android_e2e/compose.yml tests/android_e2e/nginx.conf android/hmdm-entrypoint.sh android/hmdm-init.sh \
+  android/hmdm.sha256 "$STACK/"
 cp "$AGENT_APK" "${STACK}/android/mcloud-mdm-agent.apk"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "${STACK}/ssl/ssl.key" -out "${STACK}/ssl/ssl.crt" -days 2 \
   -subj "/CN=mcloud-mdm-e2e" > /dev/null 2>&1

@@ -37,6 +37,7 @@ services:
       - CLIENT_VERSION=6.40
     volumes:
       - ./hmdm-entrypoint.sh:/hmdm-entrypoint.sh:ro
+      - ./hmdm.sha256:/hmdm.sha256:ro
     depends_on:
       postgres:
         condition: service_healthy
