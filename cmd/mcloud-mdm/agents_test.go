@@ -27,7 +27,8 @@ func fakeHeadwind() http.Handler {
 			_, _ = io.WriteString(w, `{"id_token":"jwt"}`)
 		case "/rest/private/devices/search":
 			_, _ = io.WriteString(w, `{"status":"OK","data":{"devices":{"items":[{"number":"SER001","configurationId":1,`+
-				`"launcherVersion":"6.40.2-mcloud"},{"number":"SER002","configurationId":2,"launcherVersion":"6.40.1-mcloud"}]}}}`)
+				`"launcherVersion":"6.40.2-mcloud"},{"number":"SER002","configurationId":2,"launcherVersion":"6.40",`+
+				`"info":{"applications":[{"pkg":"com.hmdm.launcher","version":"6.40.1-mcloud"}]}}]}}}`)
 		case "/rest/private/configurations/search":
 			_, _ = io.WriteString(w, `{"status":"OK","data":[{"id":1,"name":"mcloud-SER001"},{"id":2,"name":"mcloud-SER002"}]}`)
 		case "/rest/public/sync/configuration/SER001":

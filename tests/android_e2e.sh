@@ -80,6 +80,79 @@ device_log_has() {
   admin GET "/api/android/log?serial=${SERIAL}" | grep -qF "$1"
 }
 
+# restricted <restriction>: the user restriction is in effect on the device (dumpsys user: the same on Android 14 and
+# 16, the dump of the device policy is not)
+# called by wait_for
+# shellcheck disable=SC2329
+restricted() {
+  adb -s "$SERIAL" shell dumpsys user | tr -d '\r' | grep -qx "[[:space:]]*$1"
+}
+
+# muted: the device is muted (its master mute where the audio dump shows it, Android 16; else its restriction)
+# called by wait_for
+# shellcheck disable=SC2329
+muted() {
+  local audio
+  audio="$(adb -s "$SERIAL" shell dumpsys audio)"
+  if grep -q mMasterMute <<< "$audio"; then
+    grep -q "mMasterMute=true" <<< "$audio"
+  else
+    restricted disallow_unmute_device
+  fi
+}
+
+# dpm_has <text>: the device policy dump of the device has the text
+# called by wait_for
+# shellcheck disable=SC2329
+dpm_has() {
+  adb -s "$SERIAL" shell dumpsys device_policy | grep -qF "$1"
+}
+
+# setting_is <namespace> <key> <value>: a setting of the device has the value
+# called by wait_for
+# shellcheck disable=SC2329
+setting_is() {
+  [[ "$(adb -s "$SERIAL" shell settings get "$1" "$2" | tr -d '\r')" == "$3" ]]
+}
+
+# shell_has <text> <command...>: the output of the adb shell command has the text
+# called by wait_for
+# shellcheck disable=SC2329
+shell_has() {
+  adb -s "$SERIAL" shell "${@:2}" | grep -qF "$1"
+}
+
+# no_proxy: the device has no global proxy (an empty or a removed setting)
+# called by wait_for
+# shellcheck disable=SC2329
+no_proxy() {
+  local host
+  host="$(adb -s "$SERIAL" shell settings get global global_http_proxy_host | tr -d '\r')"
+  [[ -z "$host" || "$host" == null ]]
+}
+
+# hidden <package>: the package is installed and hidden
+# called by wait_for
+# shellcheck disable=SC2329
+hidden() {
+  adb -s "$SERIAL" shell pm list packages -u | grep -qx "package:$1" &&
+    ! adb -s "$SERIAL" shell pm list packages | grep -qx "package:$1"
+}
+
+# health_reported: the admin API has the health of the device (the battery, the storage)
+# called by wait_for
+# shellcheck disable=SC2329
+health_reported() {
+  admin GET /api/android | python3 -c 'import json, sys
+d = [x for x in json.load(sys.stdin)["devices"] if x["serial"] == sys.argv[1]]
+sys.exit(0 if d and (d[0].get("health") or {}).get("storage_total_mb") else 1)' "$SERIAL"
+}
+
+# preset <name> <on: true|false> [<params JSON>]: a preset of the device through the admin API
+preset() {
+  admin POST /api/android/preset '{"serial":"'"$SERIAL"'","name":"'"$1"'","on":'"$2"',"params":'"${3:-{\}}"'}'
+}
+
 # headwind_ready: Headwind MDM answers mcloud-mdm (the status of a node)
 # called by wait_for
 # shellcheck disable=SC2329
@@ -141,6 +214,42 @@ check_contains "the command is sent" '"ok":true' \
   "$(admin POST /api/android/command '{"serial":"'"$SERIAL"'","name":"run-command","args":{"command":"echo E2E-SIGNED"}}')"
 run_check "the agent ran it and uploaded its log through the gateway" wait_for 120 device_log_has "Result: E2E-SIGNED"
 
+section "the farm policies of the agent (6.40.3-mcloud)"
+# the cell broadcast app of the image (the AOSP or the Google one)
+alerts="$(adb -s "$SERIAL" shell pm list packages -u | tr -d '\r' | sed -n 's/^package://p' |
+  grep -m 1 -E '^com\.(google\.)?android\.cellbroadcastreceiver$')"
+for name in screen-on keyguard-off muted calls-sms-off alerts-off swupdate-freeze; do
+  check_contains "the preset ${name}" '"ok":true' "$(preset "$name" true)"
+done
+check_contains "the preset lockscreen-info with its text" '"ok":true' "$(preset lockscreen-info true '{"text":"E2E %NUMBER%"}')"
+# a proxy that is down: the tests would lose the network, the agent keeps its server
+check_contains "the preset proxy" '"ok":true' "$(preset proxy true '{"proxy":"10.0.2.2:9"}')"
+check_contains "a wrong proxy is refused" "host:port" "$(preset proxy true '{"proxy":"no port"}')"
+run_check "stay awake while charging" wait_for 120 setting_is global stay_on_while_plugged_in 7
+run_check "no lock screen" wait_for 60 shell_has true locksettings get-disabled
+run_check "the device is muted (disallow_unmute_device)" wait_for 60 muted
+run_check "no calls, no SMS" wait_for 60 restricted no_sms
+run_check "the freeze period of the system updates" wait_for 60 dpm_has "freezes: ["
+run_check "the global proxy" wait_for 60 setting_is global global_http_proxy_host 10.0.2.2
+if [[ -n "$alerts" ]]; then
+  run_check "the alerts app ${alerts} is hidden" wait_for 60 hidden "$alerts"
+else
+  skip_check "the alerts app is hidden" "the image has no cell broadcast app"
+fi
+# the text with the serial Headwind MDM filled in (the quotes of the log line are escaped in its JSON)
+run_check "the lock screen info" wait_for 120 device_log_has "E2E ${SERIAL}"
+check_contains "a command with the proxy down" '"ok":true' \
+  "$(admin POST /api/android/command '{"serial":"'"$SERIAL"'","name":"run-command","args":{"command":"echo E2E-PROXY"}}')"
+run_check "the agent reaches its server around the proxy" wait_for 120 device_log_has "Result: E2E-PROXY"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null -out "${WORK}/ca.crt" -days 2 \
+  -subj "/CN=mcloud-mdm-e2e-ca" > /dev/null 2>&1
+check_contains "the command ca-cert" '"ok":true' "$(admin POST /api/android/command "$(python3 -c 'import json, sys
+print(json.dumps({"serial": sys.argv[1], "name": "ca-cert", "args": {"pem": open(sys.argv[2]).read()}}))' "$SERIAL" "${WORK}/ca.crt")")"
+run_check "the CA is installed" wait_for 120 device_log_has "CA installed: CN=mcloud-mdm-e2e-ca"
+check_contains "a command needs its arguments" "password is required" \
+  "$(admin POST /api/android/command '{"serial":"'"$SERIAL"'","name":"wifi","args":{"ssid":"E2E"}}')"
+run_check "the health of the device is reported" wait_for 120 health_reported
+
 section "the shared secret is refused for the device"
 legacy="$(printf '%s' "${shared}${SERIAL}" | openssl dgst -sha1 -r | cut -d ' ' -f 1 | tr 'a-f' 'A-F')"
 check "a request with the shared secret" "403" \
@@ -161,5 +270,11 @@ output="$(MDM_URL=https://127.0.0.1:8443 MDM_ENROLL_TOKEN="$(secret MDM_ENROLL_T
   bash android/release.sh "$SERIAL" 2>&1)"
 check_contains "android/release.sh removes the device owner" "has no device owner" "$output"
 check_not_contains "no device owner on the device" "com.hmdm.launcher" "$(adb -s "$SERIAL" shell dpm list-owners)"
+run_check "the release undoes stay awake" wait_for 30 setting_is global stay_on_while_plugged_in 0
+run_check "and the global proxy" wait_for 30 no_proxy
+if [[ -n "$alerts" ]]; then
+  check "and shows the alerts app again" "package:${alerts}" \
+    "$(adb -s "$SERIAL" shell pm list packages | tr -d '\r' | grep -x "package:${alerts}")"
+fi
 
 finish

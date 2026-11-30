@@ -1,10 +1,14 @@
 package android
 
 import (
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,7 +20,8 @@ type Param struct {
 	Key   string `json:"key"`
 	Title string `json:"title"`
 	// Type: package, packages (comma separated, sent as a list), path (of the shared storage), text, uri,
-	// action (an intent action), json (an object), bool ("1" when on), select (Options)
+	// action (an intent action), json (an object), bool ("1" when on), select (Options), secret (a password: the key
+	// "password", never in the history nor in a saved set or a schedule), pem (an X.509 certificate, sent as base64 DER), sha256 (64 hex digits)
 	Type     string   `json:"type"`
 	Required bool     `json:"required,omitempty"`
 	Default  string   `json:"default,omitempty"`
@@ -33,6 +38,10 @@ type Command struct {
 	Push   string  `json:"push"`
 	Params []Param `json:"params,omitempty"`
 	Danger bool    `json:"danger,omitempty"`
+	// Agent is the oldest agent that runs the command: an older one is refused
+	Agent string `json:"agent,omitempty"`
+	// check validates the arguments together
+	check func(map[string]any) error
 }
 
 var (
@@ -47,7 +56,65 @@ var (
 	dataParam   = Param{Key: "data", Title: "data URI", Type: "uri", Hint: "e.g. https://example.com or package:com.example"}
 	pathParam   = Param{Key: "path", Title: "path", Type: "path", Required: true, Hint: "relative to the shared storage (/sdcard), e.g. Download/report.txt"}
 	actionParam = Param{Key: "action", Title: "action", Type: "action", Required: true}
+	pkgsParam   = Param{Key: "pkg", Title: "packages", Type: "packages", Required: true, Hint: "comma separated"}
+	sha256Hex   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
+
+// mode is the mode of the payload, the first option of the select when it is not set
+func mode(args map[string]any, first string) string {
+	if v, ok := args["mode"].(string); ok && v != "" {
+		return v
+	}
+	return first
+}
+
+func checkCA(args map[string]any) error {
+	if _, ok := args["pem"]; !ok && mode(args, "install") != "remove-all" {
+		return errors.New("certificate is required")
+	}
+	return nil
+}
+
+func checkWifi(args map[string]any) error {
+	if mode(args, "add") == "forget" {
+		return nil
+	}
+	security, _ := args["security"].(string)
+	if _, ok := args["password"]; !ok && security != "open" {
+		return errors.New("password is required for wpa2 and wpa3 (never stored: a saved set asks for it)")
+	}
+	if p, _ := args["password"].(string); p != "" && (len(p) < 8 || len(p) > 63) {
+		return errors.New("password: 8 to 63 characters")
+	}
+	return nil
+}
+
+func checkAPN(args map[string]any) error {
+	if _, ok := args["apn"]; !ok && mode(args, "set") == "set" {
+		return errors.New("APN is required")
+	}
+	if op, _ := args["operator"].(string); op != "" && !regexp.MustCompile(`^[0-9]{5,6}$`).MatchString(op) {
+		return fmt.Errorf("operator %q: MCC and MNC, 5 or 6 digits", op)
+	}
+	return nil
+}
+
+func checkHide(args map[string]any) error {
+	list, _ := args["pkg"].([]string)
+	if slices.Contains(list, AgentPackage) {
+		return errors.New("the agent cannot hide itself")
+	}
+	return nil
+}
+
+func checkInstall(args map[string]any) error {
+	u, _ := args["url"].(string)
+	_, sum := args["sha256"]
+	if !strings.HasPrefix(u, "https://") && !(strings.HasPrefix(u, "http://") && sum) {
+		return errors.New("url: https, or http with the SHA-256 of the APK")
+	}
+	return nil
+}
 
 // Commands are every push message of the agent (hmdm-android 6.40 with the patch of android/agent).
 var Commands = []*Command{
@@ -104,6 +171,56 @@ var Commands = []*Command{
 		Hint: "Opens the admin screen of the agent on the device WITHOUT its password (checked on Android 12): whoever sees " +
 			"the screen (the session of MCloud) can change the server and the device ID, clear the restrictions, reset the " +
 			"permissions. Close it with Back. adb cannot open it (the activity is not exported)."},
+	{Name: "bugreport", Group: "Device", Title: "Take a bug report", Push: "mcloudBugreport", Agent: PolicyAgent,
+		Hint: "DevicePolicyManager.requestBugreport: Android builds a bug report (a few minutes) and asks in a " +
+			"notification to share it with the admin: tap Share in the session of MCloud. The agent saves it and the " +
+			"device log shows the path for adb pull (/sdcard/Android/data/" + AgentPackage + "/files/bugreports/)."},
+	{Name: "install-app", Group: "Apps", Title: "Install an app from a URL", Push: "mcloudInstall", Danger: true, Agent: PolicyAgent,
+		Params: []Param{{Key: "url", Title: "APK URL", Type: "uri", Required: true, Hint: "https://.../app.apk"},
+			{Key: "sha256", Title: "SHA-256 of the APK", Type: "sha256", Hint: "optional with https, required with http"}},
+		check: checkInstall,
+		Hint: "The agent downloads the APK and installs it silently (the device owner: no prompt, an update keeps the " +
+			"data); the device log tells the result. 1 GB at most. The agent itself is updated by mcloud-agent only."},
+	{Name: "app-config", Group: "Apps", Title: "Set the managed configuration of an app", Push: "mcloudAppConfig", Agent: PolicyAgent,
+		Params: []Param{pkgParam, {Key: "config", Title: "configuration", Type: "json",
+			Hint: `{"server": "https://test.example.com", "debug": true, "retries": 3}; empty: removed`}},
+		Hint: "setApplicationRestrictions: the managed configuration (app restrictions) an enterprise app reads at its " +
+			"start, e.g. its server for the tests. Strings, integers, booleans, string lists and objects."},
+	{Name: "uninstall-block", Group: "Apps", Title: "Block the uninstall of apps", Push: "mcloudUninstallBlock", Agent: PolicyAgent,
+		Params: []Param{pkgsParam, {Key: "mode", Title: "mode", Type: "select", Options: []string{"block", "allow"}}},
+		Hint:   "setUninstallBlocked: neither the user nor adb uninstall can remove the apps (the helpers of the farm, the keyboard of the tests). allow: back."},
+	{Name: "hide-app", Group: "Apps", Title: "Hide or show apps", Push: "mcloudHideApp", Danger: true, Agent: PolicyAgent,
+		Params: []Param{pkgsParam, {Key: "mode", Title: "mode", Type: "select", Options: []string{"hide", "show"}}},
+		check:  checkHide,
+		Hint: "setApplicationHidden: a hidden app is like uninstalled (no icon, no start, no updates) but keeps its " +
+			"data; show brings it back. The presets Hide Google Play and No alerts hide theirs at every sync."},
+	{Name: "ca-cert", Group: "Network", Title: "CA certificate (user store)", Push: "mcloudCaCert", Agent: PolicyAgent,
+		Params: []Param{{Key: "mode", Title: "mode", Type: "select", Options: []string{"install", "remove", "remove-all"}},
+			{Key: "pem", Title: "certificate", Type: "pem", Hint: "-----BEGIN CERTIFICATE----- ... (not for remove-all)"}},
+		check: checkCA,
+		Hint: "installCaCert: a CA of the user store without a prompt, e.g. the CA of mitmproxy for the proxy preset. " +
+			"Apps trust user CAs only when they allow it (network_security_config, debug builds); Chrome does. The " +
+			"agent never trusts them. remove-all: every user CA."},
+	{Name: "wifi", Group: "Network", Title: "Add or forget a Wi-Fi network", Push: "mcloudWifi", Danger: true, Agent: PolicyAgent,
+		Params: []Param{{Key: "mode", Title: "mode", Type: "select", Options: []string{"add", "forget"}},
+			{Key: "ssid", Title: "SSID", Type: "text", Required: true},
+			{Key: "security", Title: "security", Type: "select", Options: []string{"wpa2", "wpa3", "open"}},
+			{Key: "password", Title: "password", Type: "secret", Hint: "never stored: not in the history nor in a set"},
+			{Key: "hidden", Title: "hidden network", Type: "bool"}},
+		check: checkWifi,
+		Hint: "WifiManager.addNetwork of the device owner: the network is added and the device connects to it (a " +
+			"wrong password leaves it without Wi-Fi and MDM until mcloud-agent recovers it over USB). forget: the " +
+			"networks the agent may remove (its own ones). wifi-locked does not stop the agent."},
+	{Name: "apn", Group: "Network", Title: "Set or clear an APN", Push: "mcloudApn", Danger: true, Agent: PolicyAgent,
+		Params: []Param{{Key: "mode", Title: "mode", Type: "select", Options: []string{"set", "clear"}},
+			{Key: "apn", Title: "APN", Type: "text", Hint: "e.g. internet"},
+			{Key: "name", Title: "name", Type: "text", Hint: "optional: the APN"},
+			{Key: "operator", Title: "operator (MCC+MNC)", Type: "text", Hint: "e.g. 26201; empty: the operator of the SIM"},
+			{Key: "user", Title: "user", Type: "text"},
+			{Key: "password", Title: "password", Type: "secret", Hint: "never stored"}},
+		check: checkAPN,
+		Hint: "addOverrideApn (Android 9+): the mobile data of the SIM use this APN only (a test SIM of a private " +
+			"network). clear: the APNs of the operator again."},
 	{Name: "release", Group: "MDM", Title: "Release the device (remove MDM)", Push: releasePush, Danger: true,
 		Hint: "The agent gives up the device owner: every restriction goes away, no factory reset. The agent stays " +
 			"as a regular app (adb uninstall " + AgentPackage + "); Delete removes the device from the server. " +
@@ -208,6 +325,23 @@ func (c *Command) payload(args map[string]string) (string, string, error) {
 				return "", "", fmt.Errorf("%s: one of %s", p.Title, strings.Join(p.Options, ", "))
 			}
 			out[p.Key] = v
+		case "secret":
+			if strings.ContainsAny(v, "\x00\n") {
+				return "", "", fmt.Errorf("invalid %s", p.Title)
+			}
+			out[p.Key] = args[p.Key]
+		case "pem":
+			der, err := certificate(v)
+			if err != nil {
+				return "", "", fmt.Errorf("%s: %w", p.Title, err)
+			}
+			out[p.Key] = base64.StdEncoding.EncodeToString(der)
+		case "sha256":
+			v = strings.ToLower(v)
+			if !sha256Hex.MatchString(v) {
+				return "", "", fmt.Errorf("%s: 64 hex digits", p.Title)
+			}
+			out[p.Key] = v
 		case "json":
 			var obj map[string]any
 			if err := json.Unmarshal([]byte(v), &obj); err != nil {
@@ -236,11 +370,50 @@ func (c *Command) payload(args map[string]string) (string, string, error) {
 		}
 		return push, "", nil
 	}
+	if c.check != nil {
+		if err := c.check(out); err != nil {
+			return "", "", err
+		}
+	}
 	if len(out) == 0 {
 		return push, "", nil
 	}
 	data, err := json.Marshal(out)
 	return push, string(data), err
+}
+
+// certificate is the DER of a PEM certificate (or of its base64)
+func certificate(text string) ([]byte, error) {
+	der := []byte(nil)
+	if block, _ := pem.Decode([]byte(text)); block != nil {
+		der = block.Bytes
+	} else if b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(text), "")); err == nil {
+		der = b
+	}
+	if _, err := x509.ParseCertificate(der); err != nil {
+		return nil, errors.New("not a PEM certificate")
+	}
+	return der, nil
+}
+
+// redacted is the payload of the history: the secrets of the command hidden
+func (c *Command) redacted(payload string) string {
+	var obj map[string]any
+	if payload == "" || json.Unmarshal([]byte(payload), &obj) != nil {
+		return payload
+	}
+	hidden := false
+	for _, p := range c.Params {
+		if _, ok := obj[p.Key]; ok && p.Type == "secret" {
+			obj[p.Key] = "***"
+			hidden = true
+		}
+	}
+	if !hidden {
+		return payload
+	}
+	data, _ := json.Marshal(obj)
+	return string(data)
 }
 
 // Send sends the command with its arguments to the agent of the device.
@@ -260,8 +433,12 @@ func (m *Manager) Send(serial, name string, args map[string]string) error {
 	if dev == nil {
 		return fmt.Errorf("%s is not an Android device of the server", serial)
 	}
+	if have := dev.AppVersion(AgentPackage); c.Agent != "" && !AgentAtLeast(have, c.Agent) {
+		return fmt.Errorf("%s needs the agent %s-mcloud+, the device has %s: update it (./zebrunner.sh mdm enroll)",
+			c.Title, c.Agent, have)
+	}
 	err = m.HW.Push(serial, push, payload)
-	sent := Sent{At: m.now().UTC().Format(time.RFC3339), Serial: serial, Name: name, Push: push, Payload: payload}
+	sent := Sent{At: m.now().UTC().Format(time.RFC3339), Serial: serial, Name: name, Push: push, Payload: c.redacted(payload)}
 	if err != nil {
 		sent.Error = err.Error()
 	}
