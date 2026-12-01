@@ -223,7 +223,7 @@ func TestEnrollDeviceSecret(t *testing.T) {
 		t.Errorf("staged device: %s", st)
 	}
 	if !strings.HasSuffix(s.ConfigureDevice, "--extra secret:s:"+secret+" --extra token:s:"+secret+
-		" --extra auth:s:device --extra legacyToken:s:0123456789abcdef") || !strings.Contains(s.ADB[2], s.ConfigureDevice) {
+		" --extra auth:s:device --extra legacyToken:s:0123456789abcdef") || !strings.Contains(s.ADB[3], s.ConfigureDevice) || s.ADB[2] != "adb -s 0X0000000 shell pm grant "+AgentPackage+" "+SecurePermission {
 		t.Errorf("device command: %s %v", s.ConfigureDevice, s.ADB)
 	}
 	if got := m.StagedReleaseDevice("0X0000000"); got != `{"legacyToken":"0123456789abcdef","token":"`+secret+`"}` {

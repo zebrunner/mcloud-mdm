@@ -153,6 +153,40 @@ preset() {
   admin POST /api/android/preset '{"serial":"'"$SERIAL"'","name":"'"$1"'","on":'"$2"',"params":'"${3:-{\}}"'}'
 }
 
+# power_menu_closes: opens the power menu (its button of the quick settings) and reports it closed by the guard
+# called by run_check
+# shellcheck disable=SC2329
+power_menu_closes() {
+  local xy focus
+  adb -s "$SERIAL" shell input keyevent KEYCODE_WAKEUP
+  adb -s "$SERIAL" shell wm dismiss-keyguard
+  adb -s "$SERIAL" shell cmd statusbar expand-settings
+  sleep 2
+  adb -s "$SERIAL" shell uiautomator dump /sdcard/e2e-ui.xml > /dev/null 2>&1
+  # the center of the power button (pm_lite of AOSP, power_button of Samsung)
+  xy="$(adb -s "$SERIAL" shell cat /sdcard/e2e-ui.xml | python3 -c 'import re, sys
+for n in re.findall(r"<node ([^>]*)>", sys.stdin.read()):
+    if re.search(r"resource-id=\"[^\"]*:id/(pm_lite|power_button)\"", n):
+        a, b, c, d = map(int, re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n).groups())
+        print((a + c) // 2, (b + d) // 2)
+        break')"
+  adb -s "$SERIAL" shell rm -f /sdcard/e2e-ui.xml
+  [[ -n "$xy" ]] || return 1
+  # shellcheck disable=SC2086 # the x and the y
+  adb -s "$SERIAL" shell input tap $xy
+  sleep 3
+  focus="$(adb -s "$SERIAL" shell dumpsys window | grep -m 1 mCurrentFocus)"
+  adb -s "$SERIAL" shell cmd statusbar collapse
+  [[ "$focus" != *ActionsDialog* && "$focus" != *"Phone options"* ]] && device_log_has "the power menu closed"
+}
+
+# guard_enabled: the accessibility service of the power menu guard is enabled
+# called by wait_for
+# shellcheck disable=SC2329
+guard_enabled() {
+  adb -s "$SERIAL" shell settings get secure enabled_accessibility_services | grep -q "mcloud.PowerGuard"
+}
+
 # headwind_ready: Headwind MDM answers mcloud-mdm (the status of a node)
 # called by wait_for
 # shellcheck disable=SC2329
@@ -201,6 +235,8 @@ check_contains "android/enroll.sh sets the agent up with the secret of the devic
 check_contains "the agent is the device owner" "deviceOwner=true" "$output"
 check_contains "the agent has the secret of its device" "auth=device" "$output"
 check_contains "the agent has the pin" "pinned=true" "$output"
+check_contains "the agent got WRITE_SECURE_SETTINGS (6.40.4-mcloud)" "WRITE_SECURE_SETTINGS granted" "$output"
+check_contains "and reports it" "secureSettings=true" "$output"
 run_check "the agent connects to the MQTT proxy with the secret of its device" wait_for 120 \
   sh -c "docker compose --project-directory '$STACK' -f '${STACK}/compose.yml' logs mcloud-mdm | grep -q 'mqtt: agent connected.*device=${SERIAL} mode=device'"
 status="$(curl -sk -H "Authorization: Bearer $(secret MDM_ENROLL_TOKEN)" "https://127.0.0.1:8443/android/status?serial=${SERIAL}&format=shell")"
@@ -249,6 +285,11 @@ run_check "the CA is installed" wait_for 120 device_log_has "CA installed: CN=mc
 check_contains "a command needs its arguments" "password is required" \
   "$(admin POST /api/android/command '{"serial":"'"$SERIAL"'","name":"wifi","args":{"ssid":"E2E"}}')"
 run_check "the health of the device is reported" wait_for 120 health_reported
+check_contains "the preset battery-limit" '"ok":true' "$(preset battery-limit true)"
+run_check "battery-limit: nothing to set on a device of another maker" wait_for 120 device_log_has "battery limit: not a Samsung"
+check_contains "the preset power-menu-off" '"ok":true' "$(preset power-menu-off true)"
+run_check "the power menu guard is enabled (an accessibility service of the agent)" wait_for 120 guard_enabled
+run_check "the power menu closes at once" power_menu_closes
 
 section "the shared secret is refused for the device"
 legacy="$(printf '%s' "${shared}${SERIAL}" | openssl dgst -sha1 -r | cut -d ' ' -f 1 | tr 'a-f' 'A-F')"
@@ -272,6 +313,8 @@ check_contains "android/release.sh removes the device owner" "has no device owne
 check_not_contains "no device owner on the device" "com.hmdm.launcher" "$(adb -s "$SERIAL" shell dpm list-owners)"
 run_check "the release undoes stay awake" wait_for 30 setting_is global stay_on_while_plugged_in 0
 run_check "and the global proxy" wait_for 30 no_proxy
+check_not_contains "and the power menu guard" "PowerGuard" \
+  "$(adb -s "$SERIAL" shell settings get secure enabled_accessibility_services)"
 if [[ -n "$alerts" ]]; then
   check "and shows the alerts app again" "package:${alerts}" \
     "$(adb -s "$SERIAL" shell pm list packages | tr -d '\r' | grep -x "package:${alerts}")"
