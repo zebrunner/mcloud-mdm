@@ -53,8 +53,9 @@ func (h *Health) Problems(battery int) []string {
 	switch {
 	case h.Battery == "good" || h.Battery == "unknown" || h.Battery == "":
 	// the charging pause of the battery protection of a Pixel (Battery Defender, "Charging on hold to protect
-	// battery"): the health is overheat on a cool battery that is plugged in and does not charge
-	case h.Battery == "overheat" && h.Temp < HotBattery && h.Plugged != "" && !h.Charging:
+	// battery"): the health is overheat on a cool battery that is plugged in, also while it tops up a little around
+	// the limit (charging for a moment)
+	case h.Battery == "overheat" && h.Temp < HotBattery && h.Plugged != "":
 	default:
 		out = append(out, "battery "+h.Battery)
 	}
