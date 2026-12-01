@@ -24,6 +24,8 @@ type Health struct {
 	StorageFreeMB  int64   `json:"storage_free_mb"`
 	StorageTotalMB int64   `json:"storage_total_mb"`
 	UptimeS        int64   `json:"uptime_s"`
+	// Secure: the agent has WRITE_SECURE_SETTINGS (6.40.4-mcloud+, nil before)
+	Secure *bool `json:"secure,omitempty"`
 }
 
 // ParseHealth reads the health of custom3, nil when the agent reports none.

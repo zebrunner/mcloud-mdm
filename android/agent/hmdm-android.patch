@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index abcf02e..900fcc3 100644
+index abcf02e..f3c9362 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -41,8 +41,10 @@ android {
@@ -8,10 +8,10 @@ index abcf02e..900fcc3 100644
          targetSdkVersion 34
 -        versionCode 15400
 -        versionName "6.40"
-+        // MCloud: 6.40 of Headwind MDM, patch level 3 of mcloud-mdm (the farm policies and commands): an update over
-+        // MDM compares the code
-+        versionCode 15403
-+        versionName "6.40.3-mcloud"
++        // MCloud: 6.40 of Headwind MDM, patch level 4 of mcloud-mdm (the battery limit, the power menu guard): an
++        // update over MDM compares the code
++        versionCode 15404
++        versionName "6.40.4-mcloud"
          testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
          dataBinding {
              enabled = true
@@ -29,10 +29,21 @@ index abcf02e..900fcc3 100644
          buildConfigField("String", "SERVER_PROJECT", "\"\"")
          // This parameter manages how the device ID should be set up at first start
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 2aab588..be9f58b 100644
+index 2aab588..4b2fba5 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
-@@ -109,6 +109,10 @@
+@@ -72,6 +72,10 @@
+         tools:ignore="ProtectedPermissions"/>
+     <uses-permission android:name="android.permission.REBOOT"
+         tools:ignore="ProtectedPermissions"/>
++    <!-- MCloud: granted over adb at the enrollment (pm grant, a development permission): the settings of the vendor
++         the device owner cannot set (the battery protection of Samsung) and the power menu guard -->
++    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
++        tools:ignore="ProtectedPermissions"/>
+
+     <uses-permission android:name="android.permission.MANAGE_DEVICE_POLICY_AIRPLANE_MODE" />
+     <uses-permission android:name="android.permission.MANAGE_DEVICE_POLICY_APPS_CONTROL" />
+@@ -109,6 +113,10 @@
      <uses-permission android:name="android.permission.MANAGE_DEVICE_POLICY_WINDOWS" />
      <uses-permission android:name="android.permission.MANAGE_DEVICE_POLICY_WIPE_DATA" />
 
@@ -43,7 +54,7 @@ index 2aab588..be9f58b 100644
      <uses-sdk tools:overrideLibrary="com.google.zxing.client.android" />
 
      <uses-feature android:name="android.hardware.telephony" android:required="false" />
-@@ -116,6 +120,7 @@
+@@ -116,6 +124,7 @@
      <uses-feature android:name="android.software.leanback" android:required="false" />
 
      <application
@@ -51,7 +62,7 @@ index 2aab588..be9f58b 100644
          android:icon="@mipmap/ic_launcher"
          android:label="@string/white_app_name"
          android:supportsRtl="true"
-@@ -230,6 +235,12 @@
+@@ -230,6 +239,12 @@
              </intent-filter>
          </receiver>
 
@@ -64,7 +75,7 @@ index 2aab588..be9f58b 100644
          <provider
              android:name="androidx.core.content.FileProvider"
              android:authorities="${applicationId}.provider"
-@@ -240,10 +251,13 @@
+@@ -240,15 +255,29 @@
                  android:resource="@xml/provider_paths"/>
          </provider>
 
@@ -80,6 +91,22 @@ index 2aab588..be9f58b 100644
              <intent-filter>
                  <action android:name="com.hmdm.action.Connect" />
              </intent-filter>
+         </service>
+
++        <!-- MCloud: closes the power menu (the preset power-menu-off); only the system binds it -->
++        <service android:name=".mcloud.PowerGuard"
++            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
++            android:exported="true">
++            <intent-filter>
++                <action android:name="android.accessibilityservice.AccessibilityService" />
++            </intent-filter>
++            <meta-data android:name="android.accessibilityservice"
++                android:resource="@xml/mcloud_power_guard" />
++        </service>
++
+         <!-- Stub -->
+         <service android:name=".pro.service.CheckForegroundAppAccessibilityService"
+                  android:exported="false"/>
 diff --git a/app/src/main/java/com/hmdm/launcher/AdminReceiver.java b/app/src/main/java/com/hmdm/launcher/AdminReceiver.java
 index 1863e7e..8d321aa 100644
 --- a/app/src/main/java/com/hmdm/launcher/AdminReceiver.java
@@ -1018,10 +1045,10 @@ index 0000000..fc41c88
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Health.java b/app/src/main/java/com/hmdm/launcher/mcloud/Health.java
 new file mode 100644
-index 0000000..40707a5
+index 0000000..533a826
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Health.java
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,81 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.content.Context;
@@ -1064,6 +1091,7 @@ index 0000000..40707a5
 +            out.put("storage_free_mb", data.getAvailableBytes() >> 20);
 +            out.put("storage_total_mb", data.getTotalBytes() >> 20);
 +            out.put("uptime_s", SystemClock.elapsedRealtime() / 1000);
++            out.put("secure", Policies.secureSettings(context));
 +            return out.toString();
 +        } catch (Exception e) {
 +            return null;
@@ -1166,10 +1194,10 @@ index 0000000..a1521e2
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java b/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java
 new file mode 100644
-index 0000000..d9c98b5
+index 0000000..2fa8841
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,463 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.app.admin.DevicePolicyManager;
@@ -1216,6 +1244,13 @@ index 0000000..d9c98b5
 +    public static final String HIDE_PLAY_STORE = "mcloud.hidePlayStore";
 +    public static final String HIDE_ALERTS = "mcloud.hideAlerts";
 +    public static final String PRIVATE_DNS = "mcloud.privateDns";
++    public static final String BATTERY_LIMIT = "mcloud.batteryLimit";
++    public static final String POWER_GUARD = "mcloud.powerGuard";
++
++    // Samsung (One UI 6+): Settings > Battery > Battery protection; 1 Maximum (stops at 80%), 3 Basic (100%, again
++    // from 95%), 0 off. The device owner cannot set it (no setGlobalSetting of it): WRITE_SECURE_SETTINGS
++    static final String SAMSUNG_PROTECT_BATTERY = "protect_battery";
++    static final String SAMSUNG_PROTECT_MAXIMUM = "1";
 +
 +    static final String PLAY_STORE = "com.android.vending";
 +    // the apps that show the emergency and the operator alerts: AOSP, the mainline module of Google, Samsung
@@ -1230,6 +1265,7 @@ index 0000000..d9c98b5
 +    private static final String KEY_HIDDEN = "hidden";
 +    private static final String KEY_STAY_ON = "stayOn";
 +    private static final String KEY_PRIVATE_DNS = "privateDns";
++    private static final String KEY_PROTECT_BATTERY = "protectBattery";
 +    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 +
 +    private Policies() {
@@ -1262,6 +1298,8 @@ index 0000000..d9c98b5
 +        run(context, "hidden apps", () -> hidden(context, dpm, admin, settings.getAppPreference(pkg, HIDE_PLAY_STORE),
 +                settings.getAppPreference(pkg, HIDE_ALERTS)));
 +        run(context, "private DNS", () -> privateDns(context, dpm, admin, settings.getAppPreference(pkg, PRIVATE_DNS)));
++        run(context, "battery limit", () -> batteryLimit(context, settings.getAppPreference(pkg, BATTERY_LIMIT)));
++        run(context, "power menu guard", () -> powerGuard(context, settings.getAppPreference(pkg, POWER_GUARD)));
 +    }
 +
 +    private static void run(Context context, String name, Runnable policy) {
@@ -1493,6 +1531,83 @@ index 0000000..d9c98b5
 +                ? " refused: the host does not serve DNS over TLS" : " refused"));
 +    }
 +
++    /** secureSettings reports the grant of WRITE_SECURE_SETTINGS (pm grant at the enrollment). */
++    public static boolean secureSettings(Context context) {
++        return context.checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS)
++                == PackageManager.PERMISSION_GRANTED;
++    }
++
++    private static boolean needSecure(Context context, String what) {
++        if (secureSettings(context)) {
++            return true;
++        }
++        RemoteLogger.log(context, Const.LOG_WARN, "MCloud: " + what + " needs WRITE_SECURE_SETTINGS: enroll the device "
++                + "again (adb shell pm grant " + context.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS)");
++        return false;
++    }
++
++    static boolean samsung() {
++        return "samsung".equalsIgnoreCase(Build.MANUFACTURER);
++    }
++
++    static void batteryLimit(Context context, String value) {
++        if (value == null) {
++            return;
++        }
++        if (!samsung()) {
++            if (on(value)) {
++                RemoteLogger.log(context, Const.LOG_WARN, "MCloud: battery limit: not a Samsung (" + Build.MANUFACTURER
++                        + "), nothing to set");
++            }
++            return;
++        }
++        String have = Settings.Global.getString(context.getContentResolver(), SAMSUNG_PROTECT_BATTERY);
++        SharedPreferences prefs = prefs(context);
++        if (on(value)) {
++            if (SAMSUNG_PROTECT_MAXIMUM.equals(have) || !needSecure(context, "battery limit")) {
++                return;
++            }
++            // the value of the user before (Basic, off) comes back with off and with the release
++            if (!prefs.contains(KEY_PROTECT_BATTERY)) {
++                prefs.edit().putString(KEY_PROTECT_BATTERY, have == null ? "0" : have).apply();
++            }
++            Settings.Global.putString(context.getContentResolver(), SAMSUNG_PROTECT_BATTERY, SAMSUNG_PROTECT_MAXIMUM);
++            RemoteLogger.log(context, Const.LOG_INFO, "MCloud: battery protection Maximum (charging stops at 80%)");
++        } else if (prefs.contains(KEY_PROTECT_BATTERY) && needSecure(context, "battery limit")) {
++            String before = prefs.getString(KEY_PROTECT_BATTERY, "0");
++            Settings.Global.putString(context.getContentResolver(), SAMSUNG_PROTECT_BATTERY, before);
++            prefs.edit().remove(KEY_PROTECT_BATTERY).apply();
++            RemoteLogger.log(context, Const.LOG_INFO, "MCloud: battery protection back to " + before);
++        }
++    }
++
++    static void powerGuard(Context context, String value) {
++        if (value == null) {
++            return;
++        }
++        String component = new ComponentName(context, PowerGuard.class).flattenToString();
++        String list = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
++        Set<String> services = new java.util.LinkedHashSet<>();
++        if (list != null && !list.isEmpty()) {
++            services.addAll(java.util.Arrays.asList(list.split(":")));
++        }
++        boolean enabled = services.contains(component);
++        if (on(value) == enabled || !needSecure(context, "power menu guard")) {
++            return;
++        }
++        if (on(value)) {
++            services.add(component);
++        } else {
++            services.remove(component);
++        }
++        Settings.Secure.putString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
++                String.join(":", services));
++        if (on(value)) {
++            Settings.Secure.putInt(context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 1);
++        }
++        RemoteLogger.log(context, Const.LOG_INFO, "MCloud: power menu guard " + (on(value) ? "on" : "off"));
++    }
++
 +    /** revert undoes what the policies and the commands of the agent changed (the release of the device). */
 +    public static void revert(Context context) {
 +        DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
@@ -1522,6 +1637,8 @@ index 0000000..d9c98b5
 +                dpm.setGlobalPrivateDnsModeOpportunistic(admin);
 +            }
 +        });
++        run(context, "release: battery limit", () -> batteryLimit(context, "0"));
++        run(context, "release: power menu guard", () -> powerGuard(context, "0"));
 +        Commands.revert(context, dpm, admin);
 +        prefs.edit().clear().commit();
 +    }
@@ -1542,6 +1659,104 @@ index 0000000..d9c98b5
 +
 +    static SharedPreferences prefs(Context context) {
 +        return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
++    }
++}
+diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/PowerGuard.java b/app/src/main/java/com/hmdm/launcher/mcloud/PowerGuard.java
+new file mode 100644
+index 0000000..bd98788
+--- /dev/null
++++ b/app/src/main/java/com/hmdm/launcher/mcloud/PowerGuard.java
+@@ -0,0 +1,92 @@
++package com.hmdm.launcher.mcloud;
++
++import android.accessibilityservice.AccessibilityService;
++import android.os.Handler;
++import android.os.Looper;
++import android.view.accessibility.AccessibilityEvent;
++import android.view.accessibility.AccessibilityNodeInfo;
++import android.view.accessibility.AccessibilityWindowInfo;
++
++import com.hmdm.launcher.Const;
++import com.hmdm.launcher.util.RemoteLogger;
++
++import java.util.List;
++
++/**
++ * MCloud: the power menu guard of the preset power-menu-off. A user of the farm (or a test through the UI) must not
++ * power a device off: nobody presses its button in the lab, and a Samsung does not start again by itself when its
++ * charger is on (Knox only). Android has no policy for it: this accessibility service closes the power menu of the
++ * system UI as soon as it opens (Back). The side button, the quick panel and the power menu of the lock screen open
++ * the same window. adb (reboot -p) is not stopped; the reboot command of the MDM restarts the device.
++ */
++public class PowerGuard extends AccessibilityService {
++
++    // the window of the power menu: Samsung (sec_global_actions_*) and AOSP / Pixel (global_actions_*)
++    static final String MENU_ID = "global_actions";
++    private static final String SYSTEM_UI = "com.android.systemui";
++    private static final long LOG_EVERY_MS = 60_000;
++
++    private final Handler handler = new Handler(Looper.getMainLooper());
++    private long loggedAt;
++
++    @Override
++    public void onAccessibilityEvent(AccessibilityEvent event) {
++        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
++                || !SYSTEM_UI.contentEquals(event.getPackageName() == null ? "" : event.getPackageName())) {
++            return;
++        }
++        if (!powerMenuShown()) {
++            return;
++        }
++        performGlobalAction(GLOBAL_ACTION_BACK);
++        // a menu still there (an animation took the first Back): once more
++        handler.postDelayed(() -> {
++            if (powerMenuShown()) {
++                performGlobalAction(GLOBAL_ACTION_BACK);
++            }
++        }, 300);
++        long now = System.currentTimeMillis();
++        if (now - loggedAt > LOG_EVERY_MS) {
++            loggedAt = now;
++            RemoteLogger.log(this, Const.LOG_INFO, "MCloud: the power menu closed (power-menu-off)");
++        }
++    }
++
++    // powerMenuShown: a window of the system UI has the view of the power menu
++    private boolean powerMenuShown() {
++        try {
++            List<AccessibilityWindowInfo> windows = getWindows();
++            for (AccessibilityWindowInfo w : windows) {
++                AccessibilityNodeInfo root = w.getRoot();
++                if (root != null && SYSTEM_UI.contentEquals(root.getPackageName() == null ? "" : root.getPackageName())
++                        && hasMenu(root, 0)) {
++                    return true;
++                }
++            }
++        } catch (Exception e) {
++            // a window gone meanwhile
++        }
++        return false;
++    }
++
++    // hasMenu: the node or a child (8 levels at most) is a view of the power menu
++    static boolean hasMenu(AccessibilityNodeInfo node, int depth) {
++        if (node == null || depth > 8) {
++            return false;
++        }
++        String id = node.getViewIdResourceName();
++        if (id != null && id.contains(MENU_ID)) {
++            return true;
++        }
++        for (int i = 0; i < node.getChildCount(); i++) {
++            if (hasMenu(node.getChild(i), depth + 1)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    @Override
++    public void onInterrupt() {
 +    }
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/PushVerifier.java b/app/src/main/java/com/hmdm/launcher/mcloud/PushVerifier.java
@@ -1818,10 +2033,10 @@ index 0000000..6c60dcf
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java b/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java
 new file mode 100644
-index 0000000..33265bf
+index 0000000..daf3f66
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,212 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.content.ContentProvider;
@@ -1870,7 +2085,7 @@ index 0000000..33265bf
 +    private static final int ROOT_UID = 0;
 +    // what this agent accepts, for the enroll scripts: the TLS pin, the staged parameters of "content write", the
 +    // secret of the device (auth=device)
-+    private static final String FEATURES = "pin,staged,device,policies";
++    private static final String FEATURES = "pin,staged,device,policies,secure";
 +
 +    @Override
 +    public boolean onCreate() {
@@ -2004,6 +2219,8 @@ index 0000000..33265bf
 +        result.putBoolean("caTrusted", TrustedCa.trusted(getContext()) != null);
 +        result.putBoolean("pinned", Tls.pinned());
 +        result.putString("features", FEATURES);
++        // the grant of the enrollment (pm grant): the battery limit and the power menu guard need it
++        result.putBoolean("secureSettings", Policies.secureSettings(getContext()));
 +        return result;
 +    }
 +
@@ -3198,6 +3415,32 @@ index 13b1da3..dbd9ee5 100644
                      }
                      return Result.success();
                  } else {
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 233a469..de4a4c4 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -143,4 +143,5 @@
+         <item>isrg_root_x1.pem</item>
+         <item>globalsign_r46.pem</item>
+     </string-array>
++    <string name="mcloud_power_guard_description">MCloud: closes the power menu of a farm device (the preset of the MDM).</string>
+ </resources>
+diff --git a/app/src/main/res/xml/mcloud_power_guard.xml b/app/src/main/res/xml/mcloud_power_guard.xml
+new file mode 100644
+index 0000000..870bf44
+--- /dev/null
++++ b/app/src/main/res/xml/mcloud_power_guard.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- MCloud: the power menu guard watches the windows of the system UI only -->
++<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
++    android:accessibilityEventTypes="typeWindowStateChanged"
++    android:packageNames="com.android.systemui"
++    android:accessibilityFeedbackType="feedbackGeneric"
++    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
++    android:canRetrieveWindowContent="true"
++    android:notificationTimeout="50"
++    android:description="@string/mcloud_power_guard_description" />
 diff --git a/app/src/main/res/xml/network_security_config.xml b/app/src/main/res/xml/network_security_config.xml
 index 7d50fce..25794c1 100644
 --- a/app/src/main/res/xml/network_security_config.xml

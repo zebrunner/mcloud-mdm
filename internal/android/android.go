@@ -59,6 +59,13 @@ type Preset struct {
 // PolicyAgent is the first agent with the policies and the commands of mcloud-mdm (the settings "mcloud.*").
 const PolicyAgent = "6.40.3"
 
+// SecureAgent is the first agent with the settings of WRITE_SECURE_SETTINGS (SecurePermission, granted by adb at
+// the enrollment: pm grant): the battery limit of Samsung, the power menu guard.
+const (
+	SecureAgent      = "6.40.4"
+	SecurePermission = "android.permission.WRITE_SECURE_SETTINGS"
+)
+
 // Presets of the Android devices, checked on a Pixel 3 XL (Android 12) and an Android 16 emulator.
 // DISALLOW_DEBUGGING_FEATURES, DISALLOW_INSTALL_APPS and DISALLOW_UNINSTALL_APPS are never offered: they break adb
 // and the farm. The agent always sets DISALLOW_SAFE_BOOT itself: safe mode would stop it.
@@ -173,6 +180,25 @@ var Presets = []*Preset{
 		ParamHints: map[string]string{"host": "DNS over TLS host"},
 		Settings:   map[string]string{"mcloud.privateDns": "{host}"}, SettingsOff: map[string]string{"mcloud.privateDns": "auto"},
 		Agent: PolicyAgent,
+	},
+	{
+		Name: "battery-limit", Title: "Samsung: stop charging at 80%",
+		Hint: "The battery protection Maximum of Samsung (One UI 6+, Settings > Battery): charging stops at 80%: a " +
+			"phone always on its charger keeps its battery (swelling). The agent writes protect_battery " +
+			"(WRITE_SECURE_SETTINGS of the enrollment: enroll the devices again after the update of the agent). " +
+			"Off: the protection the device had before. No effect on other makers (the device log tells it).",
+		Settings: map[string]string{"mcloud.batteryLimit": "1"}, SettingsOff: map[string]string{"mcloud.batteryLimit": "0"},
+		Agent: SecureAgent,
+	},
+	{
+		Name: "power-menu-off", Title: "Close the power menu",
+		Hint: "Nobody powers a device off through its screen (a session of MCloud, a test): an accessibility service of " +
+			"the agent closes the power menu (the side button, the quick panel) as soon as it opens; Restart is in it " +
+			"too: use the command Reboot. A Samsung does not start again by itself on its charger (Knox only). adb " +
+			"reboot -p still works. An accessibility service is enabled: some apps (banking) refuse to run with one. " +
+			"Needs WRITE_SECURE_SETTINGS of the enrollment.",
+		Settings: map[string]string{"mcloud.powerGuard": "1"}, SettingsOff: map[string]string{"mcloud.powerGuard": "0"},
+		Agent: SecureAgent,
 	},
 	{
 		Name: "bluetooth-off", Title: "Turn Bluetooth off and lock it",
@@ -438,6 +464,7 @@ func (m *Manager) Enroll(serial, name, agentURL string) (*Setup, error) {
 	s.ADB = []string{
 		"adb -s " + serial + " install -r mcloud-mdm-agent.apk",
 		"adb -s " + serial + " shell dpm set-device-owner " + AgentAdmin,
+		"adb -s " + serial + " shell pm grant " + AgentPackage + " " + SecurePermission,
 		"adb -s " + serial + " shell " + configure,
 		"adb -s " + serial + " shell am start -n " + AgentPackage + "/.ui.MainActivity",
 	}
@@ -570,6 +597,10 @@ func (m *Manager) Devices() ([]Device, error) {
 		v.Health = ParseHealth(d.Custom3)
 		if !v.Unmanaged {
 			v.Problems = v.Health.Problems(v.Battery)
+			// a preset of WRITE_SECURE_SETTINGS without the grant: the device needs a new enrollment
+			if h := v.Health; h != nil && h.Secure != nil && !*h.Secure && (v.Presets["battery-limit"] || v.Presets["power-menu-off"]) {
+				v.Problems = append(v.Problems, "no WRITE_SECURE_SETTINGS: enroll again")
+			}
 		}
 		out = append(out, v)
 	}
