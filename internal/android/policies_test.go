@@ -238,3 +238,45 @@ func installed(f *fake, serial, version string) {
 	defer f.mu.Unlock()
 	f.devices[serial].Info = &headwind.DeviceInfo{Applications: []headwind.InstalledApp{{Pkg: AgentPackage, Version: version}}}
 }
+
+func TestSecurePresets(t *testing.T) {
+	f, m := setup(t)
+	if _, err := m.Enroll("SER001", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	installed(f, "SER001", "6.40.3-mcloud")
+	if err := m.SetPreset("SER001", "battery-limit", true, nil); err == nil || !strings.Contains(err.Error(), "6.40.4-mcloud+") {
+		t.Errorf("an agent before the secure settings: %v", err)
+	}
+	installed(f, "SER001", "6.40.4-mcloud")
+	for _, name := range []string{"battery-limit", "power-menu-off"} {
+		if err := m.SetPreset("SER001", name, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := headwind.Config(f.configs[f.devices["SER001"].ConfigurationID]).AppSettings(AgentPackage)
+	if s["mcloud.batteryLimit"] != "1" || s["mcloud.powerGuard"] != "1" {
+		t.Errorf("settings: %v", s)
+	}
+	// the agent reports no grant: the device needs a new enrollment
+	f.mu.Lock()
+	f.devices["SER001"].Custom3 = `{"mcloud":1,"temp":30,"health":"good","plugged":"usb","charging":true,"storage_free_mb":9000,"storage_total_mb":64000,"secure":false}`
+	f.mu.Unlock()
+	d, err := m.Device("SER001")
+	if err != nil || d == nil || !d.Presets["battery-limit"] || !d.Presets["power-menu-off"] ||
+		strings.Join(d.Problems, ";") != "no WRITE_SECURE_SETTINGS: enroll again" {
+		t.Errorf("device: %+v %v", d, err)
+	}
+	if err := m.SetPreset("SER001", "power-menu-off", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := m.Device("SER001"); d.Presets["power-menu-off"] || len(d.Problems) != 1 {
+		t.Errorf("off: %+v", d)
+	}
+	f.mu.Lock()
+	f.devices["SER001"].Custom3 = strings.Replace(f.devices["SER001"].Custom3, `"secure":false`, `"secure":true`, 1)
+	f.mu.Unlock()
+	if d, _ := m.Device("SER001"); len(d.Problems) != 0 {
+		t.Errorf("granted: %v", d.Problems)
+	}
+}
