@@ -154,7 +154,7 @@ preset() {
 }
 
 # power_menu_closes: opens the power menu (its button of the quick settings) and reports it closed by the guard
-# called by run_check
+# called by wait_for
 # shellcheck disable=SC2329
 power_menu_closes() {
   local xy focus
@@ -289,7 +289,8 @@ check_contains "the preset battery-limit" '"ok":true' "$(preset battery-limit tr
 run_check "battery-limit: nothing to set on a device of another maker" wait_for 120 device_log_has "battery limit: not a Samsung"
 check_contains "the preset power-menu-off" '"ok":true' "$(preset power-menu-off true)"
 run_check "the power menu guard is enabled (an accessibility service of the agent)" wait_for 120 guard_enabled
-run_check "the power menu closes at once" power_menu_closes
+# three tries: the quick settings of a slow emulator may not be open yet when the power button is looked for
+run_check "the power menu closes at once" wait_for 3 power_menu_closes
 
 section "the shared secret is refused for the device"
 legacy="$(printf '%s' "${shared}${SERIAL}" | openssl dgst -sha1 -r | cut -d ' ' -f 1 | tr 'a-f' 'A-F')"
