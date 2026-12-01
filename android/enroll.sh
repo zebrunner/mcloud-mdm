@@ -55,6 +55,11 @@ else
   # Android refuses a device owner on a device with accounts or a second user: the output tells which
   adb_s shell dpm set-device-owner "$admin"
 fi
+# the settings the device owner cannot set (the battery limit of Samsung, the power menu guard): a development
+# permission adb grants; an agent before 6.40.4-mcloud has not requested it
+if adb_s shell pm grant "$agent" android.permission.WRITE_SECURE_SETTINGS > /dev/null 2>&1; then
+  echo "enroll: WRITE_SECURE_SETTINGS granted"
+fi
 # the staged form (an agent with the feature staged, Android 9+): the setup goes on the stdin of content write (printf
 # is a builtin), the call has no argument: the secret is in no command line on the device, where every process of
 # the shell uid reads them; else the argument form. The secret of the device for an agent with the feature device.
