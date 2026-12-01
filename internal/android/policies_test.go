@@ -146,6 +146,14 @@ func TestHealth(t *testing.T) {
 	if p := defender.Problems(74); len(p) != 0 {
 		t.Errorf("the charging pause of a Pixel: %v", p)
 	}
+	defender.Charging = true
+	if p := defender.Problems(74); len(p) != 0 {
+		t.Errorf("the charging pause of a Pixel, topping up: %v", p)
+	}
+	defender.Temp = 47
+	if p := defender.Problems(74); len(p) != 2 {
+		t.Errorf("a hot battery is a problem: %v", p)
+	}
 	unplugged := ParseHealth(`{"mcloud":1,"temp":31,"health":"good","plugged":"","storage_free_mb":20000,"storage_total_mb":64000}`)
 	if p := unplugged.Problems(80); len(p) != 1 || p[0] != "no charger" {
 		t.Errorf("unplugged: %v", p)
