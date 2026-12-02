@@ -16,8 +16,8 @@ func TestDevices(t *testing.T) {
 			return
 		}
 		_, _ = w.Write([]byte(`{"success":true,"devices":[
-			{"serial":"U1","name":"iPhone_15","node":"build-ua","present":true,"ready":true,"using":false,"provider":{"name":"mcloud-linux_S1_E1"},"owner":null},
-			{"serial":"S2","name":"Pixel","node":"build-demo","present":true,"ready":true,"using":false,"provider":{"name":"mcloud-demo"},"owner":{"email":"qa@example.com","name":"qa"}}]}`))
+			{"serial":"U1","name":"iPhone_15","node":"host-2","present":true,"ready":true,"using":false,"provider":{"name":"mcloud-linux_R1_E1"},"owner":null},
+			{"serial":"S2","name":"Pixel","node":"host-1","present":true,"ready":true,"using":false,"provider":{"name":"mcloud-demo"},"owner":{"email":"qa@example.com","name":"qa"}}]}`))
 	}))
 	defer srv.Close()
 	c := New(srv.URL, "tok")
@@ -25,7 +25,7 @@ func TestDevices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d := got["U1"]; d.Node != "build-ua" || d.Location != "S1_E1" || d.Busy || d.Name != "iPhone_15" {
+	if d := got["U1"]; d.Node != "host-2" || d.Location != "R1_E1" || d.Busy || d.Name != "iPhone_15" {
 		t.Errorf("U1: %+v", d)
 	}
 	if d := got["S2"]; d.Location != "" || !d.Busy || d.Owner != "qa@example.com" {
@@ -53,11 +53,11 @@ func TestDeviceNode(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v1/devices/U1":
-			_, _ = w.Write([]byte(`{"success":true,"device":{"serial":"U1","node":"build-ua"}}`))
+			_, _ = w.Write([]byte(`{"success":true,"device":{"serial":"U1","node":"host-2"}}`))
 		case "/api/v1/devices/10.0.0.7:5555":
 			_, _ = w.Write([]byte(`{"success":true,"device":{"serial":"10.0.0.7:5555"}}`))
 		case "/api/v1/devices/OTHER":
-			_, _ = w.Write([]byte(`{"success":true,"device":{"serial":"U1","node":"build-ua"}}`))
+			_, _ = w.Write([]byte(`{"success":true,"device":{"serial":"U1","node":"host-2"}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"success":false,"description":"Device not found"}`))
@@ -65,7 +65,7 @@ func TestDeviceNode(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := New(srv.URL, "tok")
-	if node, found, err := c.DeviceNode("U1"); node != "build-ua" || !found || err != nil {
+	if node, found, err := c.DeviceNode("U1"); node != "host-2" || !found || err != nil {
 		t.Errorf("U1: %q %v %v", node, found, err)
 	}
 	if node, found, err := c.DeviceNode("10.0.0.7:5555"); node != "" || !found || err != nil {

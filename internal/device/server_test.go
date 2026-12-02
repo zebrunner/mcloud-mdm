@@ -81,14 +81,14 @@ func TestEnroll(t *testing.T) {
 	if code, _ := get(t, srv.URL+"/mdm/enroll?udid=../../x", "0123456789abcdef"); code != http.StatusBadRequest {
 		t.Errorf("invalid udid: %d", code)
 	}
-	code, body := get(t, srv.URL+"/mdm/enroll?udid=00008020-0005308201DA002E&name=iPhone_XR", "0123456789abcdef")
+	code, body := get(t, srv.URL+"/mdm/enroll?udid=00008020-000A1B2C3D4E002E&name=iPhone_XR", "0123456789abcdef")
 	if code != http.StatusOK {
 		t.Fatalf("enroll: %d %s", code, body)
 	}
-	if name := s.State.Name("00008020-0005308201DA002E"); name != "iPhone_XR" {
+	if name := s.State.Name("00008020-000A1B2C3D4E002E"); name != "iPhone_XR" {
 		t.Errorf("the name of the device: %q", name)
 	}
-	if _, known := s.State.Device("00008020-0005308201DA002E"); known {
+	if _, known := s.State.Device("00008020-000A1B2C3D4E002E"); known {
 		t.Error("a profile request is not an enrollment")
 	}
 	var m map[string]any
@@ -104,7 +104,7 @@ func TestEnroll(t *testing.T) {
 			subject = c["Subject"].([]any)[0].([]any)[0].([]any)[1].(string)
 		}
 	}
-	if !strings.HasPrefix(subject, "mcloud-mdm-00008020-0005308201DA002E-") {
+	if !strings.HasPrefix(subject, "mcloud-mdm-00008020-000A1B2C3D4E002E-") {
 		t.Errorf("subject %q", subject)
 	}
 	if !s.SCEP.Challenges.Consume(challenge) || s.SCEP.Challenges.Consume(challenge) {
@@ -264,7 +264,7 @@ func TestIOSStatusAndRelease(t *testing.T) {
 	defer srv.Close()
 	cmds := &fakeCommander{}
 	s.Commands = cmds
-	const token, udid = "0123456789abcdef", "00008020-0005308201DA002E"
+	const token, udid = "0123456789abcdef", "00008020-000A1B2C3D4E002E"
 	if code, _ := get(t, srv.URL+"/mdm/status?udid="+udid, ""); code != http.StatusUnauthorized {
 		t.Errorf("no token: %d", code)
 	}
@@ -348,7 +348,7 @@ func call(t *testing.T, method, url, node string) (int, []byte) {
 func TestNodeBinding(t *testing.T) {
 	s, srv := server(t)
 	defer srv.Close()
-	const ownUDID, otherUDID, secret = "00008020-0005308201DA002E", "00008020-0005308201DA00FF", "0123456789abcdef0123"
+	const ownUDID, otherUDID, secret = "00008020-000A1B2C3D4E002E", "00008020-000A1B2C3D4E00FF", "0123456789abcdef0123"
 	cmds := &fakeCommander{}
 	nodes := &fakeNodes{nodes: map[string]string{ownUDID: "node-a", "SER-A": "node-a", otherUDID: "node-b",
 		"SER-B": "node-b", "SER-FREE": ""}}
@@ -433,7 +433,7 @@ func TestNodeBindingOff(t *testing.T) {
 	s.Android = &android.Manager{Secret: "0123456789abcdef0123"}
 	_ = s.State.SetPushCert("com.apple.mgmt.External.t", "2027")
 	for _, path := range []string{"/android/release", "/android/release?serial=SER-B", "/mdm/enroll",
-		"/mdm/status?udid=00008020-0005308201DA00FF"} {
+		"/mdm/status?udid=00008020-000A1B2C3D4E00FF"} {
 		if code, body := call(t, http.MethodGet, srv.URL+path, "node-a"); code != http.StatusOK {
 			t.Errorf("%s: %d %q", path, code, body)
 		}
@@ -442,13 +442,13 @@ func TestNodeBindingOff(t *testing.T) {
 		t.Errorf("STF asked without the setting: %v", nodes.calls)
 	}
 	// without the setting the challenge still signs the identity of the device and its subject, the CSR is not checked
-	code, body := call(t, http.MethodGet, srv.URL+"/mdm/enroll?udid=00008020-0005308201DA00FF", "node-a")
+	code, body := call(t, http.MethodGet, srv.URL+"/mdm/enroll?udid=00008020-000A1B2C3D4E00FF", "node-a")
 	if code != http.StatusOK {
 		t.Fatalf("enroll: %d %s", code, body)
 	}
 	g, ok := s.SCEP.Challenges.Take(profileChallenge(t, body))
-	if !ok || g.Bound || g.UDID != "00008020-0005308201DA00FF" || g.Node != "node-a" ||
-		!strings.HasPrefix(g.Subject, scep.SubjectPrefix("00008020-0005308201DA00FF")) {
+	if !ok || g.Bound || g.UDID != "00008020-000A1B2C3D4E00FF" || g.Node != "node-a" ||
+		!strings.HasPrefix(g.Subject, scep.SubjectPrefix("00008020-000A1B2C3D4E00FF")) {
 		t.Errorf("the grant without the setting: %+v %v", g, ok)
 	}
 }

@@ -414,7 +414,7 @@ function shown() {
     (!node || d.node === node) && (!loc || d.location === loc || d.location.startsWith(loc + "_")));
 }
 
-// the node and location filters list the values of the devices of the platform; a location S1_E1 also gives S1
+// the node and location filters list the values of the devices of the platform; a location R1_E1 also gives R1
 function buildFilters() {
   for (const [id, key, all] of [["nodeFilter", "node", "all nodes"], ["locationFilter", "location", "all locations"]]) {
     const sel = $(id), was = sel.value || localStorage.getItem(id + "-" + view) || "";
