@@ -40,11 +40,11 @@ func TestSyncNodes(t *testing.T) {
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	der, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
 	csr, _ := x509.ParseCertificateRequest(der)
-	crt, err := ca.Issue(csr, scep.SubjectPrefix("00008020-000F0E0D0C0B002E")+"1A2B3C4D", 1)
+	crt, err := ca.Issue(csr, scep.SubjectPrefix("00008020-000A1B2C3D4E002E")+"1A2B3C4D", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reg.Record(crt, scep.Identity{UDID: "00008020-000F0E0D0C0B002E", Node: "node-a", Origin: scep.OriginEnrollment}); err != nil {
+	if err := reg.Record(crt, scep.Identity{UDID: "00008020-000A1B2C3D4E002E", Node: "node-a", Origin: scep.OriginEnrollment}); err != nil {
 		t.Fatal(err)
 	}
 	// STF refuses first (a token that is not of an admin), then node-a is revoked

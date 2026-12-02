@@ -165,13 +165,13 @@ func TestOneTimeChallenge(t *testing.T) {
 func TestBoundChallenge(t *testing.T) {
 	s, srv := newServer(t)
 	defer srv.Close()
-	const udid = "00008020-000F0E0D0C0B002E"
+	const udid = "00008020-000A1B2C3D4E002E"
 	// the identity of another device with the challenge of a profile for udid: refused, and the challenge is used
 	challenge, err := s.Challenges.NewFor(udid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, cn := range []string{"device-1", SubjectPrefix("00008020-000F0E0D0C0B0000") + "1a2b3c4d", "mcloud-mdm-" + udid} {
+	for _, cn := range []string{"device-1", SubjectPrefix("00008020-000A1B2C3D4E0000") + "1a2b3c4d", "mcloud-mdm-" + udid} {
 		body, _, _ := requestAs(t, cn, s.CA.Cert, challenge, nil, nil, scep.PKCSReq)
 		if reply := post(t, srv.URL, body); reply.PKIStatus != scep.FAILURE || reply.FailInfo != scep.BadRequest {
 			t.Errorf("%s: %v %v", cn, reply.PKIStatus, reply.FailInfo)
@@ -266,10 +266,10 @@ func renew(t *testing.T, s *Server, url string, crt *x509.Certificate, key *rsa.
 func TestForcedSubjectAndRegistry(t *testing.T) {
 	s, srv := newServer(t)
 	defer srv.Close()
-	const udid = "00008020-000F0E0D0C0B002E"
+	const udid = "00008020-000A1B2C3D4E002E"
 	subject := SubjectPrefix(udid) + "1A2B3C4D"
 	// the CSR asks for another subject: the one of the grant is signed
-	first, key := enroll(t, s, srv.URL, Grant{Subject: subject, UDID: udid, Node: "node-a"}, "mcloud-mdm-00008020-000F0E0D0C0B0000-00000000")
+	first, key := enroll(t, s, srv.URL, Grant{Subject: subject, UDID: udid, Node: "node-a"}, "mcloud-mdm-00008020-000A1B2C3D4E0000-00000000")
 	if first.Subject.CommonName != subject {
 		t.Fatalf("subject %q", first.Subject.CommonName)
 	}
@@ -309,7 +309,7 @@ func TestForcedSubjectAndRegistry(t *testing.T) {
 		t.Errorf("a revoked identity renewed: %v %v", crt, info)
 	}
 	// an identity of the CA the registry does not know, signed after its start: refused
-	other, otherKey := issueDirect(t, s.CA, SubjectPrefix("00008020-000F0E0D0C0B00FF")+"1A2B3C4D", time.Now())
+	other, otherKey := issueDirect(t, s.CA, SubjectPrefix("00008020-000A1B2C3D4E00FF")+"1A2B3C4D", time.Now())
 	if crt, _, info := renew(t, s, srv.URL, other, otherKey); crt != nil || info != scep.BadMessageCheck {
 		t.Errorf("an unknown identity renewed: %v %v", crt, info)
 	}
@@ -337,7 +337,7 @@ func issueDirect(t *testing.T, ca *CA, cn string, notBefore time.Time) (*x509.Ce
 func TestAdoptionOfIdentitiesBeforeTheRegistry(t *testing.T) {
 	s, srv := newServer(t)
 	defer srv.Close()
-	const udid, other = "00008020-000F0E0D0C0B002E", "00008020-000F0E0D0C0B00FF"
+	const udid, other = "00008020-000A1B2C3D4E002E", "00008020-000A1B2C3D4E00FF"
 	enrolled := map[string]bool{udid: true}
 	s.Enrolled = func(u string) bool { return enrolled[u] }
 	before := s.Registry.Since().Add(-48 * time.Hour)
@@ -441,9 +441,9 @@ func TestRegistryPersistsAndRevokesNodes(t *testing.T) {
 
 func TestUDIDOfSubject(t *testing.T) {
 	for cn, want := range map[string]string{
-		"mcloud-mdm-00008020-000F0E0D0C0B002E-1A2B3C4D":                "00008020-000F0E0D0C0B002E",
+		"mcloud-mdm-00008020-000A1B2C3D4E002E-1A2B3C4D":                "00008020-000A1B2C3D4E002E",
 		"mcloud-mdm-0123456789abcdef0123456789abcdef01234567-1A2B3C4D": "0123456789abcdef0123456789abcdef01234567",
-		"mcloud-mdm-1A2B3C4D": "", "device-1": "", "mcloud-mdm-00008020-000F0E0D0C0B002E-1A2B3C4": "",
+		"mcloud-mdm-1A2B3C4D": "", "device-1": "", "mcloud-mdm-00008020-000A1B2C3D4E002E-1A2B3C4": "",
 	} {
 		if got := UDIDOfSubject(cn); got != want {
 			t.Errorf("%s: %q", cn, got)
