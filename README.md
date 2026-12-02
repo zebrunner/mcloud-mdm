@@ -162,8 +162,8 @@ Headwind MDM (`headwindmdm/hmdm`, amd64 only, with PostgreSQL) is the server of 
       SQL_BASE: hmdm
       SQL_PASS: ${HMDM_SQL_PASS}
       PROTOCOL: http
-      BASE_DOMAIN: demo.zebrunner.farm
-      HMDM_PUBLIC_URL: https://demo.zebrunner.farm/hmdm
+      BASE_DOMAIN: farm.example.com
+      HMDM_PUBLIC_URL: https://farm.example.com/hmdm
       SHARED_SECRET: ${HMDM_SHARED_SECRET}
       HMDM_MQTT_ADMIN_PASSWORD: ${HMDM_MQTT_ADMIN_PASSWORD}
       HMDM_URL: https://h-mdm.com/files/hmdm-5.41.1-os.war
@@ -180,7 +180,7 @@ Headwind MDM (`headwindmdm/hmdm`, amd64 only, with PostgreSQL) is the server of 
       PGPASSWORD: ${HMDM_SQL_PASS}
       PGDATABASE: hmdm
       HMDM_PASSWORD: ${HMDM_PASSWORD}
-      HMDM_PUBLIC_URL: https://demo.zebrunner.farm/hmdm
+      HMDM_PUBLIC_URL: https://farm.example.com/hmdm
       HMDM_INTERNAL_URL: http://hmdm:8080
     volumes:
       - ./android/hmdm-init.sh:/hmdm-init.sh:ro
@@ -474,7 +474,7 @@ Per farm (a test farm first):
 
 Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 
-- iOS and Android: the devices with their model, node and location (STF), state, user (STF: free, in use, disconnected), set and the settings on; a filter, the node and the location (S1 selects S1_A1, S1_B2, ...), All, None, Invert, Problems (not managed, left MDM, waiting for sync, the [health](#health) of Android), Free, Differ from their set. The checked devices are the targets of every action, a click on a device shows its details (Android: its log).
+- iOS and Android: the devices with their model, node and location (STF), state, user (STF: free, in use, disconnected), set and the settings on; a filter, the node and the location (R1 selects R1_A1, R1_B2, ...), All, None, Invert, Problems (not managed, left MDM, waiting for sync, the [health](#health) of Android), Free, Differ from their set. The checked devices are the targets of every action, a click on a device shows its details (Android: its log).
   - Settings: every preset On, Off or "-" (left as it is), with the counts of the selected devices; Apply runs the chosen ones on the selected devices.
   - Commands: every MDM command of iOS of Apple (a hint: what it does, what it needs, its result on a supervised iPhone XR with iOS 18.7.11; `{"$data": "<base64>"}` is data, filled from a file) and every push command of the Android agent; Send runs it on the selected devices, Add to the set puts it into Settings; iOS: Push (wake up).
   - Saved sets: the settings and the commands of Settings saved under a name per platform (kept in `state.json`; a password is never stored: the UI asks for it, a job without it fails that action). Apply runs a set on the selected devices; Assign makes it the set of the selected devices: the table shows the devices whose settings differ from their set, Fix applies the settings of the set to them. The default set of a platform is assigned and applied to every new device (iOS: a new enrollment; Android: a device new to Headwind MDM); a device enrolled again gets its own set.

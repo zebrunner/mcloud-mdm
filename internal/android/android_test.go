@@ -144,28 +144,28 @@ func setup(t *testing.T) (*fake, *Manager) {
 
 func TestEnrollCreatesFarmConfiguration(t *testing.T) {
 	f, m := setup(t)
-	s, err := m.Enroll("96JY1BL9Z", "Pixel_3_XL", "")
+	s, err := m.Enroll("8XKX0000A", "Pixel_3_XL", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(s.Configure, "--arg https://hmdm.example.com --extra deviceId:s:96JY1BL9Z --extra secret:s:0123456789abcdef --extra token:s:0123456789abcdef") {
+	if !strings.Contains(s.Configure, "--arg https://hmdm.example.com --extra deviceId:s:8XKX0000A --extra secret:s:0123456789abcdef --extra token:s:0123456789abcdef") {
 		t.Errorf("setup command: %s", s.Configure)
 	}
 	m.MQTTPort, m.CA, m.PublicURL = 31443, []byte{1, 2, 3}, "https://demo.example.com/hmdm"
-	if s2, _ := m.Enroll("96JY1BL9Z", "", ""); !strings.Contains(s2.Configure, "--arg https://demo.example.com --extra") ||
+	if s2, _ := m.Enroll("8XKX0000A", "", ""); !strings.Contains(s2.Configure, "--arg https://demo.example.com --extra") ||
 		!strings.HasSuffix(s2.Configure, " --extra serverProject:s:hmdm --extra mqttPort:i:31443 --extra ca:s:AQID") {
 		t.Errorf("TLS setup under a path: %s", s2.Configure)
 	}
 	// the staged form: the same setup as JSON for the stdin of content write
 	st, err := s.Staged.StagedJSON()
-	if err != nil || st != `{"baseUrl":"https://hmdm.example.com","deviceId":"96JY1BL9Z","secret":"0123456789abcdef","token":"0123456789abcdef"}` {
+	if err != nil || st != `{"baseUrl":"https://hmdm.example.com","deviceId":"8XKX0000A","secret":"0123456789abcdef","token":"0123456789abcdef"}` {
 		t.Errorf("staged: %s %v", st, err)
 	}
 	pin := "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
 	m.Pins = pin + "," + pin
-	if s3, _ := m.Enroll("96JY1BL9Z", "", ""); !strings.HasSuffix(s3.Configure, " --extra ca:s:AQID --extra pin:s:"+m.Pins) {
+	if s3, _ := m.Enroll("8XKX0000A", "", ""); !strings.HasSuffix(s3.Configure, " --extra ca:s:AQID --extra pin:s:"+m.Pins) {
 		t.Errorf("the pins in the argument form: %s", s3.Configure)
-	} else if st, _ := s3.Staged.StagedJSON(); st != `{"baseUrl":"https://demo.example.com","serverProject":"hmdm","deviceId":"96JY1BL9Z",`+
+	} else if st, _ := s3.Staged.StagedJSON(); st != `{"baseUrl":"https://demo.example.com","serverProject":"hmdm","deviceId":"8XKX0000A",`+
 		`"secret":"0123456789abcdef","token":"0123456789abcdef","mqttPort":31443,"ca":"AQID","pin":"`+m.Pins+`"}` {
 		t.Errorf("staged with everything: %s", st)
 	}
@@ -181,9 +181,9 @@ func TestEnrollCreatesFarmConfiguration(t *testing.T) {
 			t.Errorf("the agent is no test-only app: %s", c)
 		}
 	}
-	d := f.devices["96JY1BL9Z"]
+	d := f.devices["8XKX0000A"]
 	cfg := f.configs[d.ConfigurationID]
-	if cfg["name"] != "mcloud-96JY1BL9Z" || cfg["runDefaultLauncher"] != true || cfg["appPermissions"] != "ASKALL" ||
+	if cfg["name"] != "mcloud-8XKX0000A" || cfg["runDefaultLauncher"] != true || cfg["appPermissions"] != "ASKALL" ||
 		cfg["permissive"] != true || cfg["password"] == "12345678" {
 		t.Errorf("configuration: %v", cfg)
 	}
@@ -191,11 +191,11 @@ func TestEnrollCreatesFarmConfiguration(t *testing.T) {
 		t.Errorf("only the agent may stay in the configuration: %v", apps)
 	}
 	// a second enrollment reuses the configuration
-	if _, err := m.Enroll("96JY1BL9Z", "", ""); err != nil || len(f.configs) != 2 {
+	if _, err := m.Enroll("8XKX0000A", "", ""); err != nil || len(f.configs) != 2 {
 		t.Errorf("enroll again: %v, %d configurations", err, len(f.configs))
 	}
-	if f.devices["96JY1BL9Z"].Description != "Pixel_3_XL" {
-		t.Errorf("the name is kept: %q", f.devices["96JY1BL9Z"].Description)
+	if f.devices["8XKX0000A"].Description != "Pixel_3_XL" {
+		t.Errorf("the name is kept: %q", f.devices["8XKX0000A"].Description)
 	}
 }
 
@@ -207,8 +207,8 @@ func TestEnrollDeviceSecret(t *testing.T) {
 	}
 	m.Keys = &agentauth.Keys{Device: "0123456789abcdef0123456789abcdef", Shared: m.Secret, SharedAllowed: true}
 	m.Agents = reg
-	secret := m.Keys.Secret("96JY1BL9Z")
-	s, err := m.Enroll("96JY1BL9Z", "", "")
+	secret := m.Keys.Secret("8XKX0000A")
+	s, err := m.Enroll("8XKX0000A", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,33 +218,33 @@ func TestEnrollDeviceSecret(t *testing.T) {
 		t.Errorf("both forms: %+v", s)
 	}
 	st, _ := s.StagedDevice.StagedJSON()
-	if st != `{"baseUrl":"https://hmdm.example.com","deviceId":"96JY1BL9Z","secret":"`+secret+`","token":"`+secret+
+	if st != `{"baseUrl":"https://hmdm.example.com","deviceId":"8XKX0000A","secret":"`+secret+`","token":"`+secret+
 		`","auth":"device","legacyToken":"0123456789abcdef"}` {
 		t.Errorf("staged device: %s", st)
 	}
 	if !strings.HasSuffix(s.ConfigureDevice, "--extra secret:s:"+secret+" --extra token:s:"+secret+
-		" --extra auth:s:device --extra legacyToken:s:0123456789abcdef") || !strings.Contains(s.ADB[3], s.ConfigureDevice) || s.ADB[2] != "adb -s 96JY1BL9Z shell pm grant "+AgentPackage+" "+SecurePermission {
+		" --extra auth:s:device --extra legacyToken:s:0123456789abcdef") || !strings.Contains(s.ADB[3], s.ConfigureDevice) || s.ADB[2] != "adb -s 8XKX0000A shell pm grant "+AgentPackage+" "+SecurePermission {
 		t.Errorf("device command: %s %v", s.ConfigureDevice, s.ADB)
 	}
-	if got := m.StagedReleaseDevice("96JY1BL9Z"); got != `{"legacyToken":"0123456789abcdef","token":"`+secret+`"}` {
+	if got := m.StagedReleaseDevice("8XKX0000A"); got != `{"legacyToken":"0123456789abcdef","token":"`+secret+`"}` {
 		t.Errorf("staged release: %s", got)
 	}
-	if got := m.ReleaseCommandDevice("96JY1BL9Z"); got != "content call --uri content://com.hmdm.launcher.mcloud --method release "+
+	if got := m.ReleaseCommandDevice("8XKX0000A"); got != "content call --uri content://com.hmdm.launcher.mcloud --method release "+
 		"--extra token:s:"+secret+" --extra legacyToken:s:0123456789abcdef" {
 		t.Errorf("release command: %s", got)
 	}
 	// a key rotation: the secret under the previous key is a token too
 	m.Keys.Previous = "fedcba9876543210fedcba9876543210"
-	if s, _ := m.Enroll("96JY1BL9Z", "", ""); s.StagedDevice.PreviousToken != m.Keys.PreviousSecret("96JY1BL9Z") ||
+	if s, _ := m.Enroll("8XKX0000A", "", ""); s.StagedDevice.PreviousToken != m.Keys.PreviousSecret("8XKX0000A") ||
 		s.StagedDevice.Token != secret {
 		t.Errorf("rotation: %+v", s.StagedDevice)
 	}
 	// MDM_ANDROID_SHARED_SECRET_ALLOWED=false: the shared secret is in no setup
 	m.Keys.SharedAllowed, m.Keys.Previous = false, ""
-	s, _ = m.Enroll("96JY1BL9Z", "", "")
+	s, _ = m.Enroll("8XKX0000A", "", "")
 	raw, _ := json.Marshal(s)
 	if strings.Contains(string(raw), "0123456789abcdef\"") || s.Staged != nil || s.Configure != "" || s.Release != "" ||
-		m.StagedRelease() != "" || m.ReleaseCommand() != "" || strings.Contains(m.StagedReleaseDevice("96JY1BL9Z"), "legacy") {
+		m.StagedRelease() != "" || m.ReleaseCommand() != "" || strings.Contains(m.StagedReleaseDevice("8XKX0000A"), "legacy") {
 		t.Errorf("the shared secret is off: %s", raw)
 	}
 	// the status shows the secret the agent used
@@ -252,17 +252,17 @@ func TestEnrollDeviceSecret(t *testing.T) {
 	if err != nil || len(devices) != 1 || devices[0].Auth != "unknown" {
 		t.Errorf("not seen: %+v %v", devices, err)
 	}
-	if err := reg.Seen("96JY1BL9Z", agentauth.ModeShared, "mqtt"); err != nil {
+	if err := reg.Seen("8XKX0000A", agentauth.ModeShared, "mqtt"); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := m.Device("96JY1BL9Z"); d == nil || d.Auth != "shared" || d.AuthSeenAt == "" {
+	if d, _ := m.Device("8XKX0000A"); d == nil || d.Auth != "shared" || d.AuthSeenAt == "" {
 		t.Errorf("seen: %+v", d)
 	}
 	// a deleted device starts over: no registry entry
-	if err := m.Delete("96JY1BL9Z"); err != nil {
+	if err := m.Delete("8XKX0000A"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reg.Get("96JY1BL9Z"); ok {
+	if _, ok := reg.Get("8XKX0000A"); ok {
 		t.Error("the registry keeps a deleted device")
 	}
 }

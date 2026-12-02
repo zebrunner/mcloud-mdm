@@ -20,7 +20,7 @@ import (
 	"github.com/zebrunner/mcloud-mdm/internal/state"
 )
 
-const udid = "00008020-0005308201DA002E"
+const udid = "00008020-000A1B2C3D4E002E"
 
 const adminToken = "0123456789abcdef0123456789abcdef"
 

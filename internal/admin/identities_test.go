@@ -38,7 +38,7 @@ func TestIdentities(t *testing.T) {
 		return crt
 	}
 	a := issue(udid, "node-a")
-	b := issue("00008020-0005308201DA00FF", "node-b")
+	b := issue("00008020-000A1B2C3D4E00FF", "node-b")
 	resp, err := http.Get(srv.URL + "/api/identities")
 	if err != nil {
 		t.Fatal(err)
