@@ -12,7 +12,7 @@ import (
 	"github.com/zebrunner/mcloud-mdm/internal/stf"
 )
 
-const udid2 = "00008120-000B0C0D0E0F201E"
+const udid2 = "00008120-001A2B3C4D5E6F01"
 
 func getJSON(t *testing.T, url string, out any) {
 	t.Helper()
@@ -78,7 +78,7 @@ func TestJobIOS(t *testing.T) {
 		{"platform": "ios", "devices": []string{udid}, "actions": []map[string]any{{"kind": "preset", "name": "nothing", "on": true}}},
 		{"platform": "ios", "devices": []string{}, "actions": []map[string]any{{"kind": "push"}}},
 		{"platform": "ios", "devices": []string{udid}, "actions": []map[string]any{}},
-		{"platform": "android", "devices": []string{"R3CX0000000"}, "actions": []map[string]any{{"kind": "preset", "name": "erase-off", "on": true}}},
+		{"platform": "android", "devices": []string{"R3CX00000BB"}, "actions": []map[string]any{{"kind": "preset", "name": "erase-off", "on": true}}},
 		{"platform": "windows", "devices": []string{udid}, "actions": []map[string]any{{"kind": "push"}}},
 	} {
 		if code, _ := postJSON(t, srv.URL+"/api/jobs", bad); code != http.StatusBadRequest {
