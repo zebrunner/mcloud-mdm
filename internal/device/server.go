@@ -270,7 +270,12 @@ func (s *Server) androidEnroll(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(body))
 			return
 		}
-		// the setup command of the agent for adb shell, for the scripts without a JSON parser
+		// the setup command of the agent for adb shell, for the scripts without a JSON parser; none for a device whose
+		// agent has its own secret (an older node knows the shared secret form only)
+		if setup.Configure == "" {
+			http.Error(w, "no setup with the shared secret for this device: update mcloud-agent", http.StatusConflict)
+			return
+		}
 		_, _ = w.Write([]byte(setup.Configure + "\n"))
 		return
 	}
@@ -317,6 +322,10 @@ func (s *Server) androidRelease(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(lineIf("staged_device=", s.Android.StagedReleaseDevice(serial)) +
 			lineIf("command_device=", commandDevice) + lineIf("staged=", s.Android.StagedRelease(serial)) +
 			lineIf("command=", command)))
+		return
+	}
+	if command == "" {
+		http.Error(w, "no release with the shared secret for this device: update mcloud-agent", http.StatusConflict)
 		return
 	}
 	_, _ = w.Write([]byte(command + "\n"))
