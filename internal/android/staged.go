@@ -39,7 +39,9 @@ type Staged struct {
 	PreviousToken string `json:"previousToken,omitempty"`
 }
 
-// Command is the argument form of the setup: content call ... --method setup --arg <base URL> --extra ...
+// Command is the argument form of the setup: content call ... --method setup --arg <base URL> --extra ... Its
+// secrets are in the command line of the device, which every process of the shell uid reads: the nodes get it with
+// MDM_ANDROID_LEGACY_SETUP=true only (Android 8, the agents without the staged form).
 func (s *Staged) Command() string {
 	cmd := fmt.Sprintf("content call --uri %s --method setup --arg %s --extra deviceId:s:%s --extra secret:s:%s --extra token:s:%s",
 		SetupURI, s.BaseURL, s.DeviceID, s.Secret, s.Token)
@@ -76,9 +78,10 @@ func (s *Staged) StagedJSON() (string, error) {
 	return string(raw), nil
 }
 
-// StagedRelease is the JSON of the staged release: the shared secret as the token; empty when it is not allowed.
-func (m *Manager) StagedRelease() string {
-	if !m.sharedAllowed() {
+// StagedRelease is the JSON of the staged release: the shared secret as the token; empty when it is not allowed for
+// the device.
+func (m *Manager) StagedRelease(serial string) string {
+	if !ValidSerial(serial) || !m.sharedFor(serial) {
 		return ""
 	}
 	raw, _ := json.Marshal(map[string]string{"token": m.Secret})

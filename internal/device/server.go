@@ -169,9 +169,9 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// boundToNode checks with MDM_ENFORCE_NODE_BINDING that STF binds the device to the node of the call (NodeHeader);
-// it answers the refusals (fail closed: no header, no answer of STF) and logs their reasons. Without the setting
-// every node acts on every device, as before.
+// boundToNode checks with MDM_ENFORCE_NODE_BINDING (the default) that STF binds the device to the node of the call
+// (NodeHeader); it answers the refusals (fail closed: no header, no answer of STF) and logs their reasons. With
+// MDM_ENFORCE_NODE_BINDING=false every node acts on every device and gets its secrets (README.md#node-binding).
 func (s *Server) boundToNode(w http.ResponseWriter, r *http.Request, device string) bool {
 	if !s.Config.EnforceNodeBinding {
 		return true
@@ -270,7 +270,12 @@ func (s *Server) androidEnroll(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(body))
 			return
 		}
-		// the setup command of the agent for adb shell, for the scripts without a JSON parser
+		// the setup command of the agent for adb shell, for the scripts without a JSON parser; none for a device whose
+		// agent has its own secret (an older node knows the shared secret form only)
+		if setup.Configure == "" {
+			http.Error(w, "no setup with the shared secret for this device: update mcloud-agent", http.StatusConflict)
+			return
+		}
 		_, _ = w.Write([]byte(setup.Configure + "\n"))
 		return
 	}
@@ -280,7 +285,7 @@ func (s *Server) androidEnroll(w http.ResponseWriter, r *http.Request) {
 
 // androidRelease returns the adb shell command that releases a device without the server (android/release.sh): the
 // secret is its token, the enrollment token protects it; with MDM_ENFORCE_NODE_BINDING only for a serial of the node.
-// staged=1: staged=<the JSON of the staged form> and command=<the command> (if MDM_ANDROID_LEGACY_SETUP allows it)
+// staged=1: staged=<the JSON of the staged form> and command=<the command> (with MDM_ANDROID_LEGACY_SETUP=true only)
 func (s *Server) androidRelease(w http.ResponseWriter, r *http.Request) {
 	if !s.authorized(w, r) {
 		return
@@ -289,8 +294,9 @@ func (s *Server) androidRelease(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no Android: HMDM_URL is not set", http.StatusNotFound)
 		return
 	}
+	// the serial is required: the tokens of a release are the ones of the device (no farm-wide release command)
 	serial := r.URL.Query().Get("serial")
-	if s.Config.EnforceNodeBinding && !android.ValidSerial(serial) {
+	if !android.ValidSerial(serial) {
 		http.Error(w, "invalid serial", http.StatusBadRequest)
 		return
 	}
@@ -310,12 +316,16 @@ func (s *Server) androidRelease(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	command, commandDevice := "", ""
 	if s.Config.AndroidLegacySetup {
-		command, commandDevice = s.Android.ReleaseCommand(), s.Android.ReleaseCommandDevice(serial)
+		command, commandDevice = s.Android.ReleaseCommand(serial), s.Android.ReleaseCommandDevice(serial)
 	}
 	if staged {
 		_, _ = w.Write([]byte(lineIf("staged_device=", s.Android.StagedReleaseDevice(serial)) +
-			lineIf("command_device=", commandDevice) + lineIf("staged=", s.Android.StagedRelease()) +
+			lineIf("command_device=", commandDevice) + lineIf("staged=", s.Android.StagedRelease(serial)) +
 			lineIf("command=", command)))
+		return
+	}
+	if command == "" {
+		http.Error(w, "no release with the shared secret for this device: update mcloud-agent", http.StatusConflict)
 		return
 	}
 	_, _ = w.Write([]byte(command + "\n"))
