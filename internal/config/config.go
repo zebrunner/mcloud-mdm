@@ -57,24 +57,25 @@ type Config struct {
 	HeadwindTLSPins string
 	// AgentAPK is the Android agent (make agent) served at /android/agent.apk
 	AgentAPK string
-	// AndroidLegacySetup: the nodes get the setup and the release commands with the shared secret in their arguments
-	// (the agents without the staged form); false: the staged form only (the secret on stdin, no command line)
+	// AndroidLegacySetup (opt-in): the nodes also get the setup and the release commands with a secret in their
+	// arguments (Android 8, the agents without the staged form); false (the default): the staged form only (the secret
+	// on stdin, in no command line of the device)
 	AndroidLegacySetup bool
 	// STFURL is the API of STF (MCloud) with an access token STFToken: the names, nodes and locations of the devices
 	// and whether a user has one; empty: no groups and no jobs waiting for free devices
 	STFURL   string
 	STFToken string
-	// EnforceNodeBinding: the node calls (/mdm/enroll, /android/release, ...) act only on the devices STF binds to the
-	// node the proxy names (X-MCloud-Node); it needs STFURL
+	// EnforceNodeBinding (the default): the node calls (/mdm/enroll, /android/release, ...) act only on the devices STF
+	// binds to the node the proxy names (X-MCloud-Node); it needs STFURL
 	EnforceNodeBinding bool
 	// AndroidDeviceKey derives the secret of every Android agent from its serial (HMAC-SHA256): the setup of an agent
-	// 6.40.2-mcloud+ gets the secret of its device, the gateway and the MQTT proxy check it; empty: the shared secret
-	// for every agent. AndroidDeviceKeyPrevious is the key before a rotation: its secrets are still accepted.
+	// 6.40.2-mcloud+ gets the secret of its device, the gateway and the MQTT proxy check it; empty (with
+	// MDM_ANDROID_SHARED_SECRET_ALLOWED=true only): the shared secret for every agent. AndroidDeviceKeyPrevious is the key before a rotation: its secrets are still accepted.
 	AndroidDeviceKey         string
 	AndroidDeviceKeyPrevious string
-	// AndroidSharedOff (MDM_ANDROID_SHARED_SECRET_ALLOWED=false): the agents may not use the shared secret
-	// (HMDM_SHARED_SECRET) any more, once every agent has its own one: the setups carry no shared secret, the gateway
-	// and the MQTT proxy refuse it
+	// AndroidSharedOff (MDM_ANDROID_SHARED_SECRET_ALLOWED=false, the default): the agents may not use the shared secret
+	// (HMDM_SHARED_SECRET), every agent has its own one: the setups carry no shared secret, the gateway and the MQTT
+	// proxy refuse it; it needs AndroidDeviceKey with Android
 	AndroidSharedOff bool
 	// AndroidMQTTListen is the MQTT proxy of the agents (plain, the TLS of the proxy of MCloud in front)
 	AndroidMQTTListen string
@@ -139,20 +140,19 @@ func Load(getenv func(string) string) (*Config, error) {
 		AndroidMQTTListen:        get("MDM_ANDROID_MQTT_LISTEN", ":1883"),
 		HeadwindMQTTBroker:       get("HMDM_MQTT_BROKER", ""),
 	}
-	switch v := get("MDM_ANDROID_LEGACY_SETUP", "true"); v {
+	// the defaults are the safe ones; an earlier deployment keeps its behavior with the explicit values
+	// (README.md#upgrade-from-the-earlier-defaults)
+	switch v := get("MDM_ANDROID_LEGACY_SETUP", "false"); v {
 	case "true":
 		c.AndroidLegacySetup = true
 	case "false":
 	default:
 		errs = append(errs, fmt.Errorf("MDM_ANDROID_LEGACY_SETUP %q: true or false", v))
 	}
-	switch v := get("MDM_ANDROID_SHARED_SECRET_ALLOWED", "true"); v {
+	switch v := get("MDM_ANDROID_SHARED_SECRET_ALLOWED", "false"); v {
 	case "true":
 	case "false":
 		c.AndroidSharedOff = true
-		if c.AndroidDeviceKey == "" {
-			errs = append(errs, errors.New("MDM_ANDROID_SHARED_SECRET_ALLOWED=false needs MDM_ANDROID_DEVICE_KEY: the agents need a secret"))
-		}
 	default:
 		errs = append(errs, fmt.Errorf("MDM_ANDROID_SHARED_SECRET_ALLOWED %q: true or false", v))
 	}
@@ -166,11 +166,12 @@ func Load(getenv func(string) string) (*Config, error) {
 	if c.AndroidDeviceKeyPrevious != "" && (c.AndroidDeviceKey == "" || c.AndroidDeviceKeyPrevious == c.AndroidDeviceKey) {
 		errs = append(errs, errors.New("MDM_ANDROID_DEVICE_KEY_PREVIOUS: the key before MDM_ANDROID_DEVICE_KEY, another one"))
 	}
-	switch v := get("MDM_ENFORCE_NODE_BINDING", "false"); v {
+	switch v := get("MDM_ENFORCE_NODE_BINDING", "true"); v {
 	case "true":
 		c.EnforceNodeBinding = true
 		if c.STFURL == "" {
-			errs = append(errs, errors.New("MDM_ENFORCE_NODE_BINDING=true needs MDM_STF_URL and MDM_STF_TOKEN: STF knows the node of each device"))
+			errs = append(errs, errors.New("MDM_ENFORCE_NODE_BINDING=true (the default) needs MDM_STF_URL and MDM_STF_TOKEN: "+
+				"STF knows the node of each device; MDM_ENFORCE_NODE_BINDING=false lets every node act on every device"))
 		}
 	case "false":
 	default:
@@ -256,6 +257,11 @@ func Load(getenv func(string) string) (*Config, error) {
 		}
 		if len(c.HeadwindSecret) < 16 || strings.ContainsAny(c.HeadwindSecret, ": ") {
 			errs = append(errs, errors.New("HMDM_SHARED_SECRET: the SHARED_SECRET of Headwind MDM, 16+ characters without colons or spaces"))
+		}
+		if c.AndroidSharedOff && c.AndroidDeviceKey == "" {
+			errs = append(errs, errors.New("MDM_ANDROID_DEVICE_KEY is empty: the agents need the secret of their device "+
+				"(openssl rand -hex 32) while MDM_ANDROID_SHARED_SECRET_ALLOWED is false (the default); "+
+				"MDM_ANDROID_SHARED_SECRET_ALLOWED=true keeps the agents before 6.40.2-mcloud on the shared secret"))
 		}
 	}
 	ttl, err := time.ParseDuration(get("MDM_CHALLENGE_TTL", "10m"))

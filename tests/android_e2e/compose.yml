@@ -14,7 +14,10 @@ services:
       - HMDM_URL=http://hmdm:8080
       - HMDM_MQTT_PORT=31443
       - HMDM_TLS_PIN=${HMDM_TLS_PIN}
+      # an earlier farm: the agents of the shared secret too (the lock of the agent is checked with it); no STF here,
+      # so no binding of the nodes
       - MDM_ANDROID_SHARED_SECRET_ALLOWED=${SHARED_ALLOWED:-true}
+      - MDM_ENFORCE_NODE_BINDING=false
     volumes:
       - ./android:/android:ro
     ports:

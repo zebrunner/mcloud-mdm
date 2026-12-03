@@ -44,7 +44,7 @@ func server(t *testing.T) (*Server, *httptest.Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// the default of MDM_ANDROID_LEGACY_SETUP
+	// the argument forms too (MDM_ANDROID_LEGACY_SETUP=true, an opt-in), MDM_ENFORCE_NODE_BINDING=false
 	c.AndroidLegacySetup = true
 	return s, httptest.NewServer(s.Handler())
 }
@@ -143,7 +143,12 @@ func TestAndroidEndpoints(t *testing.T) {
 		t.Errorf("release without the token: %d", code)
 	}
 	s.Android = &android.Manager{Secret: "0123456789abcdef0123"}
-	code, body := get(t, srv.URL+"/android/release", "0123456789abcdef")
+	// no release command for every device: the serial is required
+	if code, body := get(t, srv.URL+"/android/release", "0123456789abcdef"); code != http.StatusBadRequest ||
+		strings.Contains(string(body), "0123456789abcdef0123") {
+		t.Errorf("release without a serial: %d %q", code, body)
+	}
+	code, body := get(t, srv.URL+"/android/release?serial=SER001", "0123456789abcdef")
 	if code != http.StatusOK || !strings.Contains(string(body), "--method release --extra token:s:0123456789abcdef0123") {
 		t.Errorf("release: %d %q", code, body)
 	}
@@ -432,7 +437,7 @@ func TestNodeBindingOff(t *testing.T) {
 	s.Nodes = nodes
 	s.Android = &android.Manager{Secret: "0123456789abcdef0123"}
 	_ = s.State.SetPushCert("com.apple.mgmt.External.t", "2027")
-	for _, path := range []string{"/android/release", "/android/release?serial=SER-B", "/mdm/enroll",
+	for _, path := range []string{"/android/release?serial=SER-B", "/mdm/enroll",
 		"/mdm/status?udid=00008020-000A1B2C3D4E00FF"} {
 		if code, body := call(t, http.MethodGet, srv.URL+path, "node-a"); code != http.StatusOK {
 			t.Errorf("%s: %d %q", path, code, body)
