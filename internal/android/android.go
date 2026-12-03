@@ -283,8 +283,10 @@ const settingsTTL = 2 * time.Minute
 // Setup is what a device host needs to enroll a device over adb. The secret is the token of the agent too: whoever
 // has it may set the agent up again or release the device over adb, so only the hosts (MDM_ENROLL_TOKEN) get it.
 // The forms with the shared secret (Secret, Configure, Release, Staged) are for the agents before 6.40.2-mcloud and
-// only while MDM_ANDROID_SHARED_SECRET_ALLOWED is true; the ones of the device secret (the agents that list the
-// feature "device") with MDM_ANDROID_DEVICE_KEY only.
+// only while MDM_ANDROID_SHARED_SECRET_ALLOWED is true and the agent of the device never used its own secret; the
+// ones of the device secret (the agents that list the feature "device") with MDM_ANDROID_DEVICE_KEY only. The node
+// gets the argument forms (Configure, Release, ConfigureDevice, ReleaseDevice, ADB: a secret in the command line of
+// the device) with MDM_ANDROID_LEGACY_SETUP=true only.
 type Setup struct {
 	Serial       string   `json:"serial"`
 	BaseURL      string   `json:"base_url"`
@@ -314,20 +316,27 @@ func (m *Manager) sharedAllowed() bool {
 	return m.Keys == nil || m.Keys.SharedAllowed
 }
 
+// sharedFor: the setup and the release of the device may carry the shared secret: it is allowed, and the agent of the
+// device never used its own secret (the gateway and the MQTT proxy refuse the shared secret for it then, its token is
+// its own secret): the shared secret goes to no node for a device that no longer has it
+func (m *Manager) sharedFor(serial string) bool {
+	return m.sharedAllowed() && (m.Agents == nil || !m.Agents.Migrated(serial))
+}
+
 // ReleaseCommand is the adb shell command that releases the device without the server (the token is the shared
-// secret), empty when the shared secret is not allowed.
-func (m *Manager) ReleaseCommand() string {
-	if !m.sharedAllowed() {
+// secret), empty when the shared secret is not allowed for the device.
+func (m *Manager) ReleaseCommand(serial string) string {
+	if !ValidSerial(serial) || !m.sharedFor(serial) {
 		return ""
 	}
 	return fmt.Sprintf("content call --uri %s --method release --extra token:s:%s", SetupURI, m.Secret)
 }
 
-// tokens are the extras of the tokens an agent of the device may have: its secret, the shared one (while allowed),
-// its secret under the previous key (a rotation)
+// tokens are the extras of the tokens an agent of the device may have: its secret, the shared one (while allowed for
+// the device), its secret under the previous key (a rotation)
 func (m *Manager) tokens(serial string) (token, legacy, previous string) {
 	token = m.Keys.Secret(serial)
-	if m.sharedAllowed() {
+	if m.sharedFor(serial) {
 		legacy = m.Secret
 	}
 	return token, legacy, m.Keys.PreviousSecret(serial)
@@ -441,11 +450,11 @@ func (m *Manager) Enroll(serial, name, agentURL string) (*Setup, error) {
 		return st
 	}
 	// the token is the secret: an agent set up before accepts a new setup with it only
-	if m.sharedAllowed() {
+	if m.sharedFor(serial) {
 		s.Secret = m.Secret
 		s.Staged = staged(m.Secret, m.Secret)
 		s.Configure = s.Staged.Command()
-		s.Release = m.ReleaseCommand()
+		s.Release = m.ReleaseCommand(serial)
 	}
 	if m.Keys.Enabled() {
 		// an agent with the feature "device" takes any of the tokens: the shared secret of an agent before the

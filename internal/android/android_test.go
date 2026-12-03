@@ -170,8 +170,11 @@ func TestEnrollCreatesFarmConfiguration(t *testing.T) {
 		t.Errorf("staged with everything: %s", st)
 	}
 	m.Pins, m.MQTTPort, m.CA, m.PublicURL = "", 0, nil, "https://hmdm.example.com"
-	if got := m.StagedRelease(); got != `{"token":"0123456789abcdef"}` {
+	if got := m.StagedRelease("8XKX0000A"); got != `{"token":"0123456789abcdef"}` {
 		t.Errorf("staged release: %s", got)
+	}
+	if m.StagedRelease("") != "" || m.ReleaseCommand("") != "" {
+		t.Error("a release without the serial of the device")
 	}
 	if s.Release != "content call --uri content://com.hmdm.launcher.mcloud --method release --extra token:s:0123456789abcdef" {
 		t.Errorf("release command: %s", s.Release)
@@ -239,12 +242,31 @@ func TestEnrollDeviceSecret(t *testing.T) {
 		s.StagedDevice.Token != secret {
 		t.Errorf("rotation: %+v", s.StagedDevice)
 	}
-	// MDM_ANDROID_SHARED_SECRET_ALLOWED=false: the shared secret is in no setup
-	m.Keys.SharedAllowed, m.Keys.Previous = false, ""
-	s, _ = m.Enroll("8XKX0000A", "", "")
+	// an agent that used the secret of its device once has no shared secret any more: no setup of it carries the
+	// shared secret, the other devices still get it
+	if err := reg.Seen("8XKX0000B", agentauth.ModeDevice, "gateway"); err != nil {
+		t.Fatal(err)
+	}
+	m.Keys.Previous = ""
+	s, _ = m.Enroll("8XKX0000B", "", "")
 	raw, _ := json.Marshal(s)
 	if strings.Contains(string(raw), "0123456789abcdef\"") || s.Staged != nil || s.Configure != "" || s.Release != "" ||
-		m.StagedRelease() != "" || m.ReleaseCommand() != "" || strings.Contains(m.StagedReleaseDevice("8XKX0000A"), "legacy") {
+		s.StagedDevice.LegacyToken != "" || m.StagedRelease("8XKX0000B") != "" || m.ReleaseCommand("8XKX0000B") != "" ||
+		strings.Contains(m.StagedReleaseDevice("8XKX0000B"), "legacy") || strings.Contains(m.ReleaseCommandDevice("8XKX0000B"), "legacy") {
+		t.Errorf("the shared secret for an agent with its own secret: %s", raw)
+	}
+	if m.StagedRelease("8XKX0000A") == "" {
+		t.Error("an agent not seen with its own secret may still have the shared secret")
+	}
+	if err := m.Delete("8XKX0000B"); err != nil {
+		t.Fatal(err)
+	}
+	// MDM_ANDROID_SHARED_SECRET_ALLOWED=false: the shared secret is in no setup
+	m.Keys.SharedAllowed = false
+	s, _ = m.Enroll("8XKX0000A", "", "")
+	raw, _ = json.Marshal(s)
+	if strings.Contains(string(raw), "0123456789abcdef\"") || s.Staged != nil || s.Configure != "" || s.Release != "" ||
+		m.StagedRelease("8XKX0000A") != "" || m.ReleaseCommand("8XKX0000A") != "" || strings.Contains(m.StagedReleaseDevice("8XKX0000A"), "legacy") {
 		t.Errorf("the shared secret is off: %s", raw)
 	}
 	// the status shows the secret the agent used
