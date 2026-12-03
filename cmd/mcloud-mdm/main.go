@@ -178,6 +178,9 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	}
 	if cfg.EnforceNodeBinding {
 		log.Info("MDM_ENFORCE_NODE_BINDING: the nodes act on the MDM of their own devices only (STF, " + device.NodeHeader + ")")
+	} else {
+		log.Warn("MDM_ENFORCE_NODE_BINDING=false: every node may enroll, rename and release every device and gets the " +
+			"secrets of every Android agent; set it to true (README.md#node-binding)")
 	}
 	dev.Commands = adm
 	if cfg.HeadwindURL != "" {
@@ -198,8 +201,17 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		if strings.HasPrefix(cfg.HeadwindPublicURL, "http://") {
 			log.Warn("HMDM_PUBLIC_URL is plain http: the API and MQTT of the agents are not encrypted, a lab only")
 		}
-		if !cfg.AndroidLegacySetup {
+		if cfg.AndroidLegacySetup {
+			log.Warn("MDM_ANDROID_LEGACY_SETUP=true: the nodes also get the setup and the release of the agents with a " +
+				"secret in their arguments, which every process of the shell uid of the device reads (the remote debug " +
+				"too); set it to false once no Android 8 device or agent without the staged setup is left (README.md#android)")
+		} else {
 			log.Info("MDM_ANDROID_LEGACY_SETUP=false: the nodes get the staged setup of the agents only, the secret in no command line")
+		}
+		if !cfg.AndroidSharedOff {
+			log.Warn("MDM_ANDROID_SHARED_SECRET_ALLOWED=true: the agents not yet on the secret of their device keep the " +
+				"shared secret of every agent; set it to false once none is left (mcloud-mdm -android-agents, " +
+				"README.md#per-device-secrets)")
 		}
 		dev.Android, adm.Android = mgr, mgr
 		// Headwind MDM may start later: the problem is reported, Android works once it answers

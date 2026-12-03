@@ -2,8 +2,9 @@
 # The end-to-end test of the Android agent with the secret of its device (README.md#per-device-secrets) on an Android
 # device of adb (an emulator: the host is 10.0.2.2 for it): Headwind MDM, mcloud-mdm (the gateway, the MQTT proxy) and
 # nginx with a pinned self-signed certificate in docker (tests/android_e2e/compose.yml), the agent APK of make agent.
-# The device is enrolled with android/enroll.sh (the agent becomes its device owner), gets a signed command, the shared
-# secret is refused for it, and it is released with android/release.sh.
+# The agent of the shared secret keeps its server, the device is enrolled with android/enroll.sh (the agent becomes its
+# device owner, the secret of its device replaces the shared one), gets a signed command, the shared secret is refused
+# for it, and it is released with android/release.sh.
 #   make agent AGENT_KEYSTORE=<a test key> ...; make android-e2e
 # AGENT_APK: the agent (bin/mcloud-mdm-agent.apk), IMAGE: mcloud-mdm (built when missing, REBUILD=true builds it anyway),
 # SERIAL: the adb serial of the device (the only one by default), E2E_HOST: the host as the device reaches it.
@@ -228,6 +229,38 @@ run_check "the stack starts" compose up -d
 run_check "Headwind MDM answers through mcloud-mdm (its first start downloads it)" wait_for 600 headwind_ready
 adb -s "$SERIAL" uninstall com.hmdm.launcher > /dev/null 2>&1
 
+# staged_setup <JSON>: the staged setup of the agent; the output of the call
+staged_setup() {
+  printf '%s' "$1" | adb -s "$SERIAL" shell content write --uri content://com.hmdm.launcher.mcloud/setup
+  adb -s "$SERIAL" shell content call --uri content://com.hmdm.launcher.mcloud --method setup 2>&1
+}
+
+# with <JSON> <key> <value>: the JSON with the value of the key replaced
+with() {
+  python3 -c 'import json, sys
+d = json.loads(sys.argv[1])
+d[sys.argv[2]] = sys.argv[3]
+print(json.dumps(d))' "$@"
+}
+
+section "an agent of the shared secret keeps its server (6.40.5-mcloud)"
+adb -s "$SERIAL" install -r "$AGENT_APK" > /dev/null
+answer="$(curl -sk -H "Authorization: Bearer $(secret MDM_ENROLL_TOKEN)" \
+  "https://127.0.0.1:8443/android/enroll?serial=${SERIAL}&format=shell&staged=1")"
+check_not_contains "no command line with a secret by default (MDM_ANDROID_LEGACY_SETUP=false)" "command" "$answer"
+staged="$(sed -n 's/^staged=//p' <<< "$answer")"
+check_contains "the setup with the shared secret (an agent before 6.40.2-mcloud)" "Result: Bundle[" "$(staged_setup "$staged")"
+check_contains "the agent has the shared secret" "auth=shared" \
+  "$(adb -s "$SERIAL" shell content call --uri content://com.hmdm.launcher.mcloud --method status)"
+check_contains "the shared secret does not move it to another server" "the shared secret may not set another server" \
+  "$(staged_setup "$(with "$staged" baseUrl https://203.0.113.10:8443)")"
+check_contains "nor pins another key" "the shared secret may not set other TLS pins" \
+  "$(staged_setup "$(with "$staged" pin 47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=)")"
+check_contains "nor names another device" "the shared secret may not set another device ID" \
+  "$(staged_setup "$(with "$staged" deviceId R3CX00000AA)")"
+check_contains "the server is the one of its setup" "baseUrl=https://${E2E_HOST}:8443" \
+  "$(adb -s "$SERIAL" shell content call --uri content://com.hmdm.launcher.mcloud --method status)"
+
 section "the enrollment with the secret of the device"
 output="$(MDM_URL=https://127.0.0.1:8443 MDM_ENROLL_TOKEN="$(secret MDM_ENROLL_TOKEN)" CURL_OPTS=-k ADB="adb" \
   bash android/enroll.sh "$SERIAL" e2e 2>&1)"
@@ -311,6 +344,8 @@ section "the release with the secret of the device"
 output="$(MDM_URL=https://127.0.0.1:8443 MDM_ENROLL_TOKEN="$(secret MDM_ENROLL_TOKEN)" CURL_OPTS=-k ADB="adb" \
   bash android/release.sh "$SERIAL" 2>&1)"
 check_contains "android/release.sh removes the device owner" "has no device owner" "$output"
+check_contains "the release clears the token of the agent (6.40.5-mcloud)" "secretSet=false" \
+  "$(adb -s "$SERIAL" shell content call --uri content://com.hmdm.launcher.mcloud --method status)"
 check_not_contains "no device owner on the device" "com.hmdm.launcher" "$(adb -s "$SERIAL" shell dpm list-owners)"
 run_check "the release undoes stay awake" wait_for 30 setting_is global stay_on_while_plugged_in 0
 run_check "and the global proxy" wait_for 30 no_proxy

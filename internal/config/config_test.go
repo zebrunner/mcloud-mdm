@@ -16,6 +16,8 @@ func valid() map[string]string {
 		"NANOHUB_API_KEY":  "key",
 		"MDM_ENROLL_TOKEN": "0123456789abcdef",
 		"MDM_ADMIN_TOKEN":  "0123456789abcdef0123456789abcdef",
+		"MDM_STF_URL":      "http://stf-api:3000",
+		"MDM_STF_TOKEN":    "tok",
 	}
 }
 
@@ -78,6 +80,7 @@ func TestHeadwind(t *testing.T) {
 	}
 	values["HMDM_PASSWORD"] = "pass"
 	values["HMDM_SHARED_SECRET"] = "0123456789abcdef"
+	values["MDM_ANDROID_DEVICE_KEY"] = "0123456789abcdef0123456789abcdef"
 	if c, err := Load(env(values)); err != nil || c.HeadwindPublicURL != "https://mcloud.example.com/hmdm" {
 		t.Errorf("HMDM_PUBLIC_URL by default: %v %v", c, err)
 	}
@@ -109,18 +112,19 @@ func TestHeadwind(t *testing.T) {
 
 func TestEnforceNodeBinding(t *testing.T) {
 	c, err := Load(env(valid()))
-	if err != nil || c.EnforceNodeBinding {
-		t.Fatalf("off by default: %v %v", c.EnforceNodeBinding, err)
+	if err != nil || !c.EnforceNodeBinding {
+		t.Fatalf("on by default: %v %v", c.EnforceNodeBinding, err)
 	}
 	values := valid()
-	values["MDM_ENFORCE_NODE_BINDING"] = "true"
-	if _, err := Load(env(values)); err == nil || !strings.Contains(err.Error(), "MDM_STF_URL") {
+	delete(values, "MDM_STF_URL")
+	delete(values, "MDM_STF_TOKEN")
+	if _, err := Load(env(values)); err == nil || !strings.Contains(err.Error(), "MDM_STF_URL") ||
+		!strings.Contains(err.Error(), "MDM_ENFORCE_NODE_BINDING=false") {
 		t.Errorf("no STF: %v", err)
 	}
-	values["MDM_STF_URL"] = "http://stf-api:3000"
-	values["MDM_STF_TOKEN"] = "tok"
-	if c, err := Load(env(values)); err != nil || !c.EnforceNodeBinding {
-		t.Errorf("on: %v %v", c, err)
+	values["MDM_ENFORCE_NODE_BINDING"] = "false"
+	if c, err := Load(env(values)); err != nil || c.EnforceNodeBinding {
+		t.Errorf("off without STF: %v %v", c, err)
 	}
 	values["MDM_ENFORCE_NODE_BINDING"] = "yes"
 	if _, err := Load(env(values)); err == nil || !strings.Contains(err.Error(), "MDM_ENFORCE_NODE_BINDING") {
@@ -130,13 +134,13 @@ func TestEnforceNodeBinding(t *testing.T) {
 
 func TestAndroidLegacySetup(t *testing.T) {
 	c, err := Load(env(valid()))
-	if err != nil || !c.AndroidLegacySetup {
-		t.Fatalf("the legacy setup is allowed by default: %v %v", c.AndroidLegacySetup, err)
+	if err != nil || c.AndroidLegacySetup {
+		t.Fatalf("the legacy setup is off by default: %v %v", c.AndroidLegacySetup, err)
 	}
 	v := valid()
-	v["MDM_ANDROID_LEGACY_SETUP"] = "false"
-	if c, err := Load(env(v)); err != nil || c.AndroidLegacySetup {
-		t.Errorf("false: %v %v", c.AndroidLegacySetup, err)
+	v["MDM_ANDROID_LEGACY_SETUP"] = "true"
+	if c, err := Load(env(v)); err != nil || !c.AndroidLegacySetup {
+		t.Errorf("true: %v %v", c.AndroidLegacySetup, err)
 	}
 	v["MDM_ANDROID_LEGACY_SETUP"] = "no"
 	if _, err := Load(env(v)); err == nil || !strings.Contains(err.Error(), "MDM_ANDROID_LEGACY_SETUP") {
@@ -147,6 +151,7 @@ func TestAndroidLegacySetup(t *testing.T) {
 func TestHeadwindTLSPin(t *testing.T) {
 	v := valid()
 	v["HMDM_URL"], v["HMDM_PASSWORD"], v["HMDM_SHARED_SECRET"] = "http://hmdm:8080", "p", "0123456789abcdef"
+	v["MDM_ANDROID_DEVICE_KEY"] = "0123456789abcdef0123456789abcdef"
 	pin := "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
 	v["HMDM_TLS_PIN"] = pin + ", " + pin
 	if c, err := Load(env(v)); err != nil || c.HeadwindTLSPins != pin+","+pin {
@@ -165,14 +170,19 @@ func TestAndroidDeviceSecrets(t *testing.T) {
 	values["HMDM_URL"] = "http://mcloud-mdm-hmdm:8080"
 	values["HMDM_PASSWORD"] = "pass"
 	values["HMDM_SHARED_SECRET"] = "0123456789abcdef"
+	// the shared secret is off by default: Android needs the key of the secrets of the devices
+	if _, err := Load(env(values)); err == nil || !strings.Contains(err.Error(), "MDM_ANDROID_DEVICE_KEY is empty") {
+		t.Errorf("the shared secret off without a device key: %v", err)
+	}
+	values["MDM_ANDROID_SHARED_SECRET_ALLOWED"] = "true"
 	c, err := Load(env(values))
 	if err != nil || c.AndroidDeviceKey != "" || c.AndroidSharedOff || c.AndroidMQTTListen != ":1883" ||
 		c.HeadwindMQTTBroker != "mcloud-mdm-hmdm:31000" {
-		t.Fatalf("defaults: %+v %v", c, err)
+		t.Fatalf("the shared secret allowed without a device key: %+v %v", c, err)
 	}
-	values["MDM_ANDROID_SHARED_SECRET_ALLOWED"] = "false"
-	if _, err := Load(env(values)); err == nil || !strings.Contains(err.Error(), "MDM_ANDROID_DEVICE_KEY") {
-		t.Errorf("the shared secret off without a device key: %v", err)
+	// without Android no key is needed
+	if c, err := Load(env(valid())); err != nil || !c.AndroidSharedOff {
+		t.Errorf("no Android: %+v %v", c, err)
 	}
 	values["MDM_ANDROID_DEVICE_KEY"] = "short"
 	values["MDM_ANDROID_DEVICE_KEY_PREVIOUS"] = "short"
