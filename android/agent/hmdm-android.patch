@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index abcf02e..f3c9362 100644
+index abcf02e..5388872 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -41,8 +41,10 @@ android {
@@ -8,10 +8,10 @@ index abcf02e..f3c9362 100644
          targetSdkVersion 34
 -        versionCode 15400
 -        versionName "6.40"
-+        // MCloud: 6.40 of Headwind MDM, patch level 4 of mcloud-mdm (the battery limit, the power menu guard): an
-+        // update over MDM compares the code
-+        versionCode 15404
-+        versionName "6.40.4-mcloud"
++        // MCloud: 6.40 of Headwind MDM, patch level 5 of mcloud-mdm (a setup with the shared secret keeps the server
++        // and the TLS trust): an update over MDM compares the code
++        versionCode 15405
++        versionName "6.40.5-mcloud"
          testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
          dataBinding {
              enabled = true
@@ -1898,10 +1898,10 @@ index 0000000..9d3176a
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Release.java b/app/src/main/java/com/hmdm/launcher/mcloud/Release.java
 new file mode 100644
-index 0000000..056d51e
+index 0000000..aea408c
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Release.java
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,50 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.app.admin.DevicePolicyManager;
@@ -1913,7 +1913,8 @@ index 0000000..056d51e
 +
 +/**
 + * MCloud: the "mcloudRelease" push and the "release" of SetupProvider (with the token). The agent clears the device
-+ * owner by itself: no factory reset. adb cannot remove it: the agent is no test-only admin.
++ * owner by itself: no factory reset. adb cannot remove it: the agent is no test-only admin. The token goes with the
++ * device owner: the next enrollment sets the agent up as a new one.
 + */
 +public final class Release {
 +
@@ -1925,6 +1926,7 @@ index 0000000..056d51e
 +    public static void run(Context context) {
 +        if (!Utils.isDeviceOwner(context)) {
 +            RemoteLogger.log(context, Const.LOG_WARN, "Release: not the device owner");
++            Secret.clear(context);
 +            return;
 +        }
 +        RemoteLogger.log(context, Const.LOG_INFO, "Release: clearing the device owner");
@@ -1943,14 +1945,19 @@ index 0000000..056d51e
 +        } catch (Exception e) {
 +            RemoteLogger.log(context, Const.LOG_ERROR, "Release failed: " + android.util.Log.getStackTraceString(e));
 +        }
++        if (!Utils.isDeviceOwner(context)) {
++            // a released agent is a new one: its next enrollment needs no token (a setup with the shared secret
++            // could not move it to another server or trust)
++            Secret.clear(context);
++        }
 +    }
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Secret.java b/app/src/main/java/com/hmdm/launcher/mcloud/Secret.java
 new file mode 100644
-index 0000000..6c60dcf
+index 0000000..059d247
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Secret.java
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,88 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.content.Context;
@@ -2027,16 +2034,24 @@ index 0000000..6c60dcf
 +        device = deviceSecret;
 +    }
 +
++    /**
++     * clear removes the saved secret (the token of setup and release) once the agent is no device owner any more: the
++     * next enrollment sets it up as a new agent. The secret in use stays until then.
++     */
++    static void clear(Context context) {
++        prefs(context).edit().remove(KEY).remove(KEY_AUTH).commit();
++    }
++
 +    private static SharedPreferences prefs(Context context) {
 +        return context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
 +    }
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java b/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java
 new file mode 100644
-index 0000000..daf3f66
+index 0000000..26f2837
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,264 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.content.ContentProvider;
@@ -2078,14 +2093,20 @@ index 0000000..daf3f66
 + * --extra auth:s:device (mcloud-mdm with MDM_ANDROID_DEVICE_KEY): the secret is the one of this device, the agent
 + * signs its requests and checks its pushes with it (DeviceAuth, PushVerifier). The token may be any of token,
 + * legacyToken (the shared secret of a setup before) and previousToken (the secret of a rotated key).
++ *
++ * The shared secret of the server is the same on every agent that still has it: a setup it authorizes (the agent has
++ * the shared secret) keeps the server of the agent (baseUrl, serverProject, deviceId) and its TLS trust (pin, ca), so
++ * whoever learned the shared secret cannot move a device owner to another server. Such a setup may move the agent to
++ * the secret of its device; only the secret of the device changes the server or the trust, or the release (it clears
++ * the token) and a new enrollment.
 + */
 +public class SetupProvider extends ContentProvider {
 +
 +    private static final int SHELL_UID = 2000;
 +    private static final int ROOT_UID = 0;
 +    // what this agent accepts, for the enroll scripts: the TLS pin, the staged parameters of "content write", the
-+    // secret of the device (auth=device)
-+    private static final String FEATURES = "pin,staged,device,policies,secure";
++    // secret of the device (auth=device), lock: a setup with the shared secret keeps the server and the TLS trust
++    private static final String FEATURES = "pin,staged,device,policies,secure,lock";
 +
 +    @Override
 +    public boolean onCreate() {
@@ -2110,6 +2131,51 @@ index 0000000..daf3f66
 +            }
 +        }
 +        throw new SecurityException("the token (the secret of the server) is required");
++    }
++
++    /**
++     * checkSharedScope refuses a setup the shared secret authorizes (the saved secret is the shared one) that changes
++     * the server of the agent or its TLS trust: the shared secret is the same on every agent that has it.
++     */
++    private void checkSharedScope(SettingsHelper settings, String baseUrl, String serverProject, String deviceId,
++                                  List<String> pins, X509Certificate caCert) {
++        if (!Secret.AUTH_SHARED.equals(Secret.auth(getContext()))) {
++            return;
++        }
++        String reason = null;
++        if (!settings.isBaseUrlSet() || !origin(settings.getBaseUrl()).equals(origin(baseUrl))) {
++            reason = "another server";
++        } else if (!trimSlashes(settings.getServerProject()).equals(trimSlashes(serverProject))) {
++            reason = "another server project";
++        } else if (!deviceId.equals(settings.getDeviceId())) {
++            reason = "another device ID";
++        } else if (!Tls.samePins(pins)) {
++            reason = "other TLS pins";
++        } else if (!TrustedCa.same(getContext(), caCert)) {
++            reason = "another CA";
++        }
++        if (reason != null) {
++            RemoteLogger.log(getContext(), Const.LOG_WARN, "Setup refused: the shared secret of the server may not "
++                    + "set " + reason);
++            throw new SecurityException("the shared secret may not set " + reason + ": set the agent up with the "
++                    + "secret of its device first, or release it and enroll it again");
++        }
++    }
++
++    /** origin is the scheme, the host, the port and the path of a URL, compared case-insensitively. */
++    static String origin(String url) {
++        Uri uri = Uri.parse(url != null ? url : "");
++        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.ROOT) : "";
++        String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.ROOT) : "";
++        int port = uri.getPort();
++        if (port < 0) {
++            port = "https".equals(scheme) ? 443 : "http".equals(scheme) ? 80 : -1;
++        }
++        return scheme + "://" + host + ":" + port + "/" + trimSlashes(uri.getPath());
++    }
++
++    private static String trimSlashes(String value) {
++        return value == null ? "" : value.replaceAll("^/+|/+$", "");
 +    }
 +
 +    private static void checkCaller() {
@@ -2169,6 +2235,7 @@ index 0000000..daf3f66
 +            List<String> pins = Tls.parsePins(extras.getString("pin"));
 +            String ca = extras.getString("ca");
 +            X509Certificate caCert = ca != null && !ca.isEmpty() ? TrustedCa.parse(ca) : null;
++            checkSharedScope(settings, baseUrl, extras.getString("serverProject", ""), deviceId.trim(), pins, caCert);
 +            settings.setBaseUrl(baseUrl);
 +            settings.setSecondaryBaseUrl(baseUrl);
 +            settings.setServerProject(extras.getString("serverProject", ""));
@@ -2425,10 +2492,10 @@ index 0000000..31494b2
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Tls.java b/app/src/main/java/com/hmdm/launcher/mcloud/Tls.java
 new file mode 100644
-index 0000000..881bede
+index 0000000..be3c91f
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Tls.java
-@@ -0,0 +1,437 @@
+@@ -0,0 +1,442 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.content.Context;
@@ -2566,6 +2633,11 @@ index 0000000..881bede
 +
 +    public static boolean pinned() {
 +        return !pins.isEmpty();
++    }
++
++    /** samePins reports the pins of a setup as the saved ones, in any order. */
++    static boolean samePins(List<String> other) {
++        return pins.equals(new LinkedHashSet<>(other));
 +    }
 +
 +    public static X509TrustManager trustManager() {
@@ -2868,10 +2940,10 @@ index 0000000..881bede
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/TrustedCa.java b/app/src/main/java/com/hmdm/launcher/mcloud/TrustedCa.java
 new file mode 100644
-index 0000000..a374e18
+index 0000000..9aa00f6
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/TrustedCa.java
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,124 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.app.admin.DevicePolicyManager;
@@ -2947,6 +3019,19 @@ index 0000000..a374e18
 +                    .generateCertificate(new ByteArrayInputStream(Base64.decode(saved, Base64.NO_WRAP)));
 +        } catch (Exception e) {
 +            return null;
++        }
++    }
++
++    /** same reports the CA of a setup as the one the agent trusts (null: none). */
++    static boolean same(Context context, X509Certificate ca) {
++        X509Certificate saved = trusted(context);
++        if (saved == null || ca == null) {
++            return saved == null && ca == null;
++        }
++        try {
++            return java.util.Arrays.equals(saved.getEncoded(), ca.getEncoded());
++        } catch (Exception e) {
++            return false;
 +        }
 +    }
 +
