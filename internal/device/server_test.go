@@ -215,6 +215,36 @@ func TestAndroidReleaseDeviceSecret(t *testing.T) {
 	}
 }
 
+func TestAndroidReleaseMigratedAgent(t *testing.T) {
+	s, srv := server(t)
+	defer srv.Close()
+	reg, err := agentauth.OpenRegistry(t.TempDir() + "/agents.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Seen("SER001", agentauth.ModeDevice, "gateway"); err != nil {
+		t.Fatal(err)
+	}
+	keys := &agentauth.Keys{Device: "0123456789abcdef0123456789abcdef", Shared: "0123456789abcdef0123", SharedAllowed: true}
+	s.Android = &android.Manager{Secret: "0123456789abcdef0123", Keys: keys, Agents: reg}
+	d := keys.Secret("SER001")
+	// the agent has its own secret: no node gets the shared secret for it
+	code, body := get(t, srv.URL+"/android/release?serial=SER001&staged=1", "0123456789abcdef")
+	if code != http.StatusOK || string(body) != `staged_device={"token":"`+d+`"}`+"\n"+
+		"command_device=content call --uri content://com.hmdm.launcher.mcloud --method release --extra token:s:"+d+"\n" {
+		t.Errorf("release of a migrated agent: %d %q", code, body)
+	}
+	if code, body := get(t, srv.URL+"/android/release?serial=SER001", "0123456789abcdef"); code != http.StatusConflict ||
+		strings.Contains(string(body), "0123456789abcdef0123") {
+		t.Errorf("an older node for a migrated agent: %d %q", code, body)
+	}
+	// another device still gets the shared form
+	if code, body := get(t, srv.URL+"/android/release?serial=SER002", "0123456789abcdef"); code != http.StatusOK ||
+		!strings.Contains(string(body), "token:s:0123456789abcdef0123") {
+		t.Errorf("an older node for an agent of the shared secret: %d %q", code, body)
+	}
+}
+
 func TestStagedAnswer(t *testing.T) {
 	st := &android.Staged{BaseURL: "https://m.example.com", DeviceID: "SER001", Secret: "s3cr3t0123456789", Token: "s3cr3t0123456789"}
 	body, err := stagedAnswer(&android.Setup{Staged: st, Configure: "content call x"})
