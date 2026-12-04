@@ -8,4 +8,4 @@ require (
 	howett.net/plist v1.0.1
 )
 
-require golang.org/x/crypto v0.33.0 // indirect
+require golang.org/x/crypto v0.59.0 // indirect

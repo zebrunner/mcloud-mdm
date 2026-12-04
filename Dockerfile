@@ -1,5 +1,5 @@
 # The program is built by the Go image of the build platform for the target one, the image has no other package
-FROM --platform=${BUILDPLATFORM} golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS build
+FROM --platform=${BUILDPLATFORM} golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -13,8 +13,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
 
 FROM alpine:3.24.3@sha256:be2656061b536c1883c4034790e21d0a09c5aaaf51968b89368a3c0371ea2c9a
 
-# the defaults of the configuration, all of them are documented in README.md; MDM_PUBLIC_URL, NANOHUB_API_KEY and
-# MDM_ENROLL_TOKEN have none
+# the defaults of the configuration, all of them are documented in README.md; MDM_PUBLIC_URL, NANOHUB_API_KEY,
+# MDM_ENROLL_TOKEN and MDM_ADMIN_TOKEN have none
 # the secrets are listed with an empty default only, as every variable of the configuration: they are set at run time
 # hadolint ignore=DL3064
 ENV MDM_PUBLIC_URL="" \
@@ -25,6 +25,7 @@ ENV MDM_PUBLIC_URL="" \
     NANOHUB_URL="http://mdm-nanohub:9004" \
     NANOHUB_API_KEY="" \
     MDM_ENROLL_TOKEN="" \
+    MDM_ADMIN_TOKEN="" \
     MDM_PROFILE_ID="com.zebrunner.mcloud.mdm" \
     MDM_ORG_NAME="Zebrunner MCloud" \
     MDM_TLS_CA_FILE="" \
@@ -44,7 +45,7 @@ LABEL org.opencontainers.image.title="Zebrunner MCloud MDM" \
       org.opencontainers.image.version="${VERSION}"
 
 VOLUME ["/data"]
-EXPOSE 8080 8081
+EXPOSE 8080 8081 1883
 
 ENTRYPOINT ["/opt/zebrunner/mcloud-mdm"]
 
