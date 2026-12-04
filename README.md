@@ -27,7 +27,7 @@ The MDM service of [MCloud](https://github.com/zebrunner/mcloud) next to [NanoHU
 ## Build
 
 ```bash
-make build VERSION=0.1
+make build VERSION=1.0
 ```
 
 The images are `public.ecr.aws/zebrunner/mcloud-mdm`: CI publishes every merge into `develop` as `<VERSION>-develop-<sha>` and `<VERSION>-develop-latest` (the newest one), a release is tagged `<VERSION>` by hand (`make push VERSION=<VERSION>`).
@@ -39,7 +39,7 @@ NanoHUB trusts the SCEP CA of mcloud-mdm (`-ca`) and posts its webhook to the ad
 ```yaml
 services:
   mdm:
-    image: public.ecr.aws/zebrunner/mcloud-mdm:0.1-develop-latest
+    image: public.ecr.aws/zebrunner/mcloud-mdm:1.0-develop-latest
     environment:
       MDM_PUBLIC_URL: https://mcloud.example.com
       NANOHUB_URL: http://mdm-nanohub:9004
