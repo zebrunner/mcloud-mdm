@@ -45,7 +45,7 @@ var Presets = []*Preset{
 		},
 	},
 	{
-		Name: "bluetooth-off", Title: "Turn Bluetooth off and lock it", ID: Prefix + "bluetooth-off",
+		Name: "bluetooth-off", Title: "Forbid Bluetooth", ID: Prefix + "bluetooth-off",
 		Hint: "The Settings command turns Bluetooth off first, then allowBluetoothModification=false (supervised) locks " +
 			"the setting in Settings and Control Center. Removing the profile unlocks it, Bluetooth stays off.",
 		Before: []Command{{RequestType: "Settings", Args: map[string]any{"Settings": []any{map[string]any{"Item": "Bluetooth", "Enabled": false}}}}},
@@ -54,7 +54,7 @@ var Presets = []*Preset{
 		},
 	},
 	{
-		Name: "airdrop-off", Title: "Turn AirDrop off", ID: Prefix + "airdrop-off",
+		Name: "airdrop-off", Title: "Forbid AirDrop", ID: Prefix + "airdrop-off",
 		Hint: "allowAirDrop=false (supervised): AirDrop disappears from Share and Control Center, nothing can be received.",
 		build: func(string, map[string]string) ([]any, string, error) {
 			return restrictions(map[string]any{"allowAirDrop": false}), "AirDrop off", nil

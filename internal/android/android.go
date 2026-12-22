@@ -86,7 +86,7 @@ var Presets = []*Preset{
 		Agent: PolicyAgent,
 	},
 	{
-		Name: "playstore-off", Title: "Hide Google Play (no app updates)",
+		Name: "playstore-off", Title: "Hide Google Play (freezes the app versions)",
 		Hint: "The Play Store app is hidden (setApplicationHidden): it updates no app (Chrome, WebView, the apps under " +
 			"test keep their versions) and nobody opens it. Google Play services keep working. Do not use it when " +
 			"tests install apps from Google Play.",
@@ -101,7 +101,7 @@ var Presets = []*Preset{
 		Agent: PolicyAgent,
 	},
 	{
-		Name: "keyguard-off", Title: "No lock screen",
+		Name: "keyguard-off", Title: "Skip the lock screen",
 		Hint: "setKeyguardDisabled: the device opens without a swipe after the screen turns on or a reboot. Only " +
 			"without a PIN or a password (Android keeps a secure lock screen: the device log tells it).",
 		Settings: map[string]string{"mcloud.keyguardOff": "1"}, SettingsOff: map[string]string{"mcloud.keyguardOff": "0"},
@@ -111,7 +111,7 @@ var Presets = []*Preset{
 		Name: "lockscreen-info", Title: "Show the name of the device on the lock screen",
 		Hint: "setDeviceOwnerLockScreenInfo: a text on the lock screen, e.g. the name of the device and its " +
 			"location for the people of the lab. %DESCRIPTION% is the name of the device, %NUMBER% its serial " +
-			"(Headwind MDM fills them in). Not shown with No lock screen.",
+			"(Headwind MDM fills them in). Not shown with Skip the lock screen.",
 		Params:     []string{"text"},
 		ParamHints: map[string]string{"text": "text (empty: " + defaultLockText + ")"},
 		Settings:   map[string]string{"mcloud.lockInfo": "{text}"}, SettingsOff: map[string]string{"mcloud.lockInfo": "0"},
@@ -143,7 +143,7 @@ var Presets = []*Preset{
 		Restrictions: []string{"no_system_error_dialogs"},
 	},
 	{
-		Name: "alerts-off", Title: "No emergency and operator alerts",
+		Name: "alerts-off", Title: "Hide emergency and operator alerts",
 		Hint: "Hides the app of the cell broadcasts (emergency, presidential, amber alerts and the messages of the " +
 			"operator: their full screen popups and sounds break the tests) and locks their settings " +
 			"(no_config_cell_broadcasts). Only for the devices of a lab: nobody sees an alert on them.",
@@ -201,7 +201,7 @@ var Presets = []*Preset{
 		Agent: SecureAgent,
 	},
 	{
-		Name: "bluetooth-off", Title: "Turn Bluetooth off and lock it",
+		Name: "bluetooth-off", Title: "Forbid Bluetooth",
 		Hint: "The agent turns Bluetooth off, DISALLOW_BLUETOOTH (no_bluetooth) locks it: the toggle is gray. " +
 			"Removing the preset unlocks it, Bluetooth stays off.",
 		Restrictions: []string{"no_bluetooth"},
