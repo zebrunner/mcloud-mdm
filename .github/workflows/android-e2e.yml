@@ -28,9 +28,19 @@ jobs:
   android-e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
+      # the code that passed the tests before is not tested again (README.md#the-tested-trees of mcloud-conventions)
+      - name: Did the code pass before
+        id: tested
+        uses: zebrunner/mcloud-conventions/.github/actions/tested-tree@v1
+        with:
+          jobs: android-e2e
       - name: The agent, signed with a throwaway key
+        if: steps.tested.outputs.tested != 'true'
         run: |
           keytool -genkeypair -keystore "${RUNNER_TEMP}/e2e.jks" -storetype PKCS12 -alias e2e -keyalg RSA -keysize 2048 \
             -validity 30 -dname "CN=mcloud-mdm e2e throwaway" -storepass "$AGENT_KEYSTORE_PASSWORD" \
@@ -39,17 +49,20 @@ jobs:
         env:
           AGENT_KEYSTORE_PASSWORD: e2e-throwaway-password
       - name: The image of mcloud-mdm and the images of the stack
+        if: steps.tested.outputs.tested != 'true'
         run: |
           docker build --quiet --tag mcloud-mdm:test .
           docker pull --quiet --platform linux/amd64 headwindmdm/hmdm:0.1.9
           docker pull --quiet postgres:16-alpine
           docker pull --quiet nginx:1.29-alpine
       - name: KVM for the emulator
+        if: steps.tested.outputs.tested != 'true'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: The end-to-end test on an Android 14 emulator
+        if: steps.tested.outputs.tested != 'true'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
@@ -59,10 +72,10 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect
           script: KEEP_STACK=1 JUNIT_DIR="${{ runner.temp }}/junit" tests/android_e2e.sh
       - name: The logs of the stack
-        if: ${{ failure() }}
+        if: ${{ failure() && steps.tested.outputs.tested != 'true' }}
         run: docker compose -p mcloud-mdm-e2e logs --no-color --tail 300 || true
       - name: E2E report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tested.outputs.tested != 'true' }}
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         with:
           report_paths: ${{ runner.temp }}/junit/*.xml
@@ -70,3 +83,10 @@ jobs:
           annotate_only: true
           detailed_summary: true
           require_tests: true
+      - name: Record the tested code
+        if: steps.tested.outputs.tested != 'true'
+        uses: zebrunner/mcloud-conventions/.github/actions/tested-tree@v1
+        with:
+          mode: record
+          jobs: android-e2e
+          key: ${{ steps.tested.outputs.key }}
