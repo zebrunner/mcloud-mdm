@@ -41,7 +41,7 @@ wait_adb() {
 wait_fastboot() {
   local i
   for ((i = 0; i < $1; i++)); do
-    "${fastboot_cmd[@]}" devices 2> /dev/null | awk '{print $1}' | grep -qx "$serial" && return 0
+    grep -qx "$serial" < <("${fastboot_cmd[@]}" devices 2> /dev/null | awk '{print $1}') && return 0
     sleep 1
   done
   return 1

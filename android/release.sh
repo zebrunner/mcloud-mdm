@@ -59,7 +59,7 @@ else
     "agent 6.40.2-mcloud+, MDM_ANDROID_LEGACY_SETUP=false a new agent and Android 9+)" >&2
   exit 1
 fi
-if adb_s shell dpm list-owners | grep -q "${agent}/"; then
+if grep -q "${agent}/" < <(adb_s shell dpm list-owners); then
   echo "release: ${serial} still has the device owner" >&2
   exit 1
 fi
