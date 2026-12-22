@@ -1,18 +1,29 @@
 ---
 version: 2
+# groups: all the version updates of an ecosystem in one pull request a week, so fewer CI runs, merges and image
+# publishes; the security updates stay one pull request each
 updates:
   # actions/* and the other actions of .github/workflows
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
   # the pinned images (version and digest) of Dockerfile: golang of the build and alpine
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    groups:
+      docker:
+        patterns: ["*"]
   # the Go modules of go.mod
   - package-ecosystem: gomod
     directory: /
     schedule:
       interval: weekly
+    groups:
+      gomod:
+        patterns: ["*"]
