@@ -45,11 +45,11 @@ echo "enroll: installing the agent on ${serial}"
 adb_s install -r "$apk" > /dev/null
 # an agent made the device owner while it was a test-only app stays removable over adb (Android keeps the flag of
 # the moment): its device owner is set again
-if adb_s shell dumpsys device_policy | grep -q "testOnlyAdmin=true"; then
+if grep -q "testOnlyAdmin=true" < <(adb_s shell dumpsys device_policy); then
   echo "enroll: the device owner is a test-only admin, setting it again"
   adb_s shell dpm remove-active-admin "$admin" > /dev/null
 fi
-if adb_s shell dpm list-owners | grep -q "$admin"; then
+if grep -q "$admin" < <(adb_s shell dpm list-owners); then
   echo "enroll: the agent is the device owner already"
 else
   # Android refuses a device owner on a device with accounts or a second user: the output tells which

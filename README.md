@@ -27,7 +27,7 @@ The MDM service of [MCloud](https://github.com/zebrunner/mcloud) next to [NanoHU
 ## Build
 
 ```bash
-make build VERSION=1.0.2
+make build VERSION=1.0.3
 ```
 
 The images are `public.ecr.aws/zebrunner/mcloud-mdm`: CI publishes every merge into `develop` as `<VERSION>-develop-latest` (the newest one, the only image of `develop` kept; its label `org.opencontainers.image.version` is `<VERSION>-develop-<sha>`), a release is the tag `<VERSION>` of a merge of `develop` into `main` (CONVENTIONS.md#versions): its CI publishes `<VERSION>` and creates the GitHub release.
@@ -39,7 +39,7 @@ NanoHUB trusts the SCEP CA of mcloud-mdm (`-ca`) and posts its webhook to the ad
 ```yaml
 services:
   mdm:
-    image: public.ecr.aws/zebrunner/mcloud-mdm:1.0.2-develop-latest
+    image: public.ecr.aws/zebrunner/mcloud-mdm:1.0.3-develop-latest
     environment:
       MDM_PUBLIC_URL: https://mcloud.example.com
       NANOHUB_URL: http://mdm-nanohub:9004
@@ -536,6 +536,8 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 | `make agent` | builds the Android agent (not part of `make check`) |
 | `make android-e2e` | `tests/android_e2e.sh`: the agent of `bin/` (`make agent` with a test key) on the adb device of the machine, an emulator, never a device of a farm: Headwind MDM, mcloud-mdm and nginx with a pinned certificate in docker; the enrollment with the secret of the device, a signed command, the shared secret refused, the release (not part of `make check`; CI: `android-e2e.yml` on an Android 14 emulator for the changes of the Android part) |
 | `make check` | all of them |
+
+The jobs of the tests of CI (`tests`, `docker` and `android-e2e`) skip their steps on the code that passed them before, e.g. after a change of the documentation only (the patterns of `.github/tested-tree-ignore`, README.md#the-tested-trees of mcloud-conventions).
 
 The conventions of the repository are in [CONVENTIONS.md](CONVENTIONS.md).
 
