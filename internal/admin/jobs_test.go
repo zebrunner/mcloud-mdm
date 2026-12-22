@@ -58,7 +58,7 @@ func TestJobIOS(t *testing.T) {
 		if target.Status != want || len(target.Steps) != 3 {
 			t.Errorf("%s: %s, %d steps", target.Device, target.Status, len(target.Steps))
 		}
-		if want == "ok" && (target.Steps[0].Title != "Turn AirDrop off: on" || target.Steps[0].UUID == "" || target.Steps[1].Status != "ok") {
+		if want == "ok" && (target.Steps[0].Title != "Forbid AirDrop: on" || target.Steps[0].UUID == "" || target.Steps[1].Status != "ok") {
 			t.Errorf("%s steps: %+v %+v", target.Device, target.Steps[0], target.Steps[1])
 		}
 	}

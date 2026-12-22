@@ -12,11 +12,14 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	"howett.net/plist"
 
+	"github.com/zebrunner/mcloud-mdm/internal/android"
 	"github.com/zebrunner/mcloud-mdm/internal/config"
 	"github.com/zebrunner/mcloud-mdm/internal/nanohub"
+	"github.com/zebrunner/mcloud-mdm/internal/profile"
 	"github.com/zebrunner/mcloud-mdm/internal/state"
 )
 
@@ -211,6 +214,24 @@ func TestPresetInstall(t *testing.T) {
 	}
 	if code, _ := postJSON(t, srv.URL+"/api/preset/install", map[string]any{"udid": udid, "name": "wifi-allowed-only", "params": map[string]any{"ssid": ""}}); code != http.StatusBadRequest {
 		t.Errorf("wifi without ssid: %d", code)
+	}
+}
+
+// TestPresetTitlesNoNegation: a preset is set On or Off, a negation in its title would read as "AirDrop off: Off"
+func TestPresetTitlesNoNegation(t *testing.T) {
+	var titles []string
+	for _, p := range profile.Presets {
+		titles = append(titles, p.Title)
+	}
+	for _, p := range android.Presets {
+		titles = append(titles, p.Title)
+	}
+	for _, title := range titles {
+		for _, word := range strings.FieldsFunc(strings.ToLower(title), func(r rune) bool { return !unicode.IsLetter(r) }) {
+			if word == "off" || word == "no" || word == "not" || word == "without" {
+				t.Errorf("preset %q: %q in its title", title, word)
+			}
+		}
 	}
 }
 
