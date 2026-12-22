@@ -537,7 +537,7 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 | `make android-e2e` | `tests/android_e2e.sh`: the agent of `bin/` (`make agent` with a test key) on the adb device of the machine, an emulator, never a device of a farm: Headwind MDM, mcloud-mdm and nginx with a pinned certificate in docker; the enrollment with the secret of the device, a signed command, the shared secret refused, the release (not part of `make check`; CI: `android-e2e.yml` on an Android 14 emulator for the changes of the Android part) |
 | `make check` | all of them |
 
-The jobs of the tests of CI (`tests`, `docker` and `android-e2e`) skip their steps on the code that passed them before, e.g. after a change of the documentation only (README.md#the-tested-trees of mcloud-conventions).
+The jobs of the tests of CI (`tests`, `docker` and `android-e2e`) skip their steps on the code that passed them before, e.g. after a change of the documentation only (the patterns of `.github/tested-tree-ignore`, README.md#the-tested-trees of mcloud-conventions).
 
 The conventions of the repository are in [CONVENTIONS.md](CONVENTIONS.md).
 
