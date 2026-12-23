@@ -27,10 +27,14 @@ The MDM service of [MCloud](https://github.com/zebrunner/mcloud) next to [NanoHU
 ## Build
 
 ```bash
-make build VERSION=1.1
+make build VERSION=1.1   # public.ecr.aws/zebrunner/mcloud-mdm:1.1 in the local docker
+make push VERSION=1.1    # built by docker buildx and pushed: docker login public.ecr.aws first
+make binary              # bin/mcloud-mdm for this machine, without docker
 ```
 
-The images are `public.ecr.aws/zebrunner/mcloud-mdm`: CI publishes every merge into `develop` as `<VERSION>-develop-latest` (the newest one, the only image of `develop` kept; its label `org.opencontainers.image.version` is `<VERSION>-develop-<sha>`), a release is the tag `<VERSION>` of a merge of `develop` into `main` (CONVENTIONS.md#versions): its CI publishes `<VERSION>` and creates the GitHub release.
+`make build` builds the image for the platform of this machine, `make push` builds `linux/amd64` and `linux/arm64` (`PLATFORMS`) with `docker buildx` and pushes them as one multi-platform image. `IMAGE_REPO` sets another repository, `VERSION` is the tag, the `org.opencontainers.image.version` label and the version of the program (`dev` by default, required by `push`). `make push` uses the buildx builder `mcloud` (docker-container driver), which it creates once. The Go image of the build stage builds the program for the target platform, so no platform is emulated.
+
+The file `VERSION` is the release in work (bumped by hand after a release, CONVENTIONS.md#versions). The images are `public.ecr.aws/zebrunner/mcloud-mdm`: CI publishes every merge into `develop` as `<VERSION>-develop-latest` (the newest one, the only image of `develop` kept; its label `org.opencontainers.image.version` is `<VERSION>-develop-<sha>`), a release is the tag `<VERSION>` of a merge of `develop` into `main` (CONVENTIONS.md#versions): its CI publishes `<VERSION>` and creates the GitHub release.
 
 ## Run
 
@@ -101,7 +105,7 @@ Then, in the admin UI: upload the APNs push certificate and its key (the tab Pus
 | `MDM_ORG_NAME` | `Zebrunner MCloud` | the organization of the profiles and of the SCEP CA |
 | `MDM_TLS_CA_FILE` | | the PEM CA of a self-signed MDM server: the enrollment profile installs it and pins the MDM connection to it |
 | `MDM_CHALLENGE_TTL` | `10m` | the life of the one-time SCEP challenge of an enrollment profile |
-| `MDM_CERT_DAYS` | `365` | the validity of the device identities; a device renews its identity (RenewalReq signed by it) when the registry knows it and it is not revoked |
+| `MDM_CERT_DAYS` | `365` | the validity of the device identities, 1-3650 days; a device renews its identity (RenewalReq signed by it) when the registry knows it and it is not revoked |
 | `LOGGER_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARN` or `ERROR` |
 | `HMDM_URL` | | the API of Headwind MDM, e.g. `http://mdm-hmdm:8080`; empty: no Android |
 | `HMDM_LOGIN` | `admin` | the user of Headwind MDM |
@@ -389,31 +393,16 @@ mcloud-agent (zebrunner/mcloud-agent): `./zebrunner.sh mdm <status|enroll|releas
 
 ### Node binding
 
-Every node has the same `MDM_ENROLL_TOKEN` behind stf-proxy: without more, a node could ask the MDM about any device of
-the farm, release it, enroll another udid or take the setup and the release of the Android agents with their secrets.
-With `MDM_ENFORCE_NODE_BINDING=true` (the default; it needs `MDM_STF_URL` and `MDM_STF_TOKEN`):
+Every node has the same `MDM_ENROLL_TOKEN` behind stf-proxy: without more, a node could ask the MDM about any device of the farm, release it, enroll another udid or take the setup and the release of the Android agents with their secrets. With `MDM_ENFORCE_NODE_BINDING=true` (the default; it needs `MDM_STF_URL` and `MDM_STF_TOKEN`):
 
-- stf-proxy passes the label of the node of the token in `X-MCloud-Node` (stf-api answers it to the `auth_request`,
-  `proxy.conf`; the header of the client is overwritten);
-- every node call names its device (`udid` or `serial`, also `GET /android/release` and `GET /mdm/enroll` then) and
-  mcloud-mdm asks STF (`GET /api/v1/devices/<serial>`, `MDM_STF_TOKEN`: an admin who sees every device) for its
-  `node`: another node, a device STF does not know or no node: `403 forbidden`, logged with the node and the device;
-  STF does not answer: `503`, nothing done;
-- no `X-MCloud-Node` (an stf or an mcloud without it): every node call is refused (`403`), logged as an error to update
-  them; fail closed;
-- the SCEP challenge of an enrollment profile is bound to its udid: it signs only a CSR whose subject is the one of that
-  device (`mcloud-mdm-<udid>-...`).
+- stf-proxy passes the label of the node of the token in `X-MCloud-Node` (stf-api answers it to the `auth_request`, `proxy.conf`; the header of the client is overwritten);
+- every node call names its device (`udid` or `serial`, also `GET /android/release` and `GET /mdm/enroll` then) and mcloud-mdm asks STF (`GET /api/v1/devices/<serial>`, `MDM_STF_TOKEN`: an admin who sees every device) for its `node`: another node, a device STF does not know or no node: `403 forbidden`, logged with the node and the device; STF does not answer: `503`, nothing done;
+- no `X-MCloud-Node` (an stf or an mcloud without it): every node call is refused (`403`), logged as an error to update them; fail closed;
+- the SCEP challenge of an enrollment profile is bound to its udid: it signs only a CSR whose subject is the one of that device (`mcloud-mdm-<udid>-...`).
 
-`MDM_ENFORCE_NODE_BINDING=false` (an earlier farm until its STF and proxy pass the node, logged at the start): every
-node acts on every device as before: it releases any device (`RemoveProfile` of iOS, the release of Android), renames
-and enrolls it, and gets the secret of every Android agent. mcloud-mdm has no other source of the node of a device than
-STF (the node of an enrollment is no proof: a device moves to another node), so it does not limit these calls without
-the binding: turn it on. A node gets the shared secret of Headwind MDM only for a device whose agent never used its own
-secret, and none with `MDM_ANDROID_SHARED_SECRET_ALLOWED=false`.
+`MDM_ENFORCE_NODE_BINDING=false` (an earlier farm until its STF and proxy pass the node, logged at the start): every node acts on every device as before: it releases any device (`RemoveProfile` of iOS, the release of Android), renames and enrolls it, and gets the secret of every Android agent. mcloud-mdm has no other source of the node of a device than STF (the node of an enrollment is no proof: a device moves to another node), so it does not limit these calls without the binding: turn it on. A node gets the shared secret of Headwind MDM only for a device whose agent never used its own secret, and none with `MDM_ANDROID_SHARED_SECRET_ALLOWED=false`.
 
-Not covered (follow-ups): NanoHUB does not give the identity of a device to the webhook, so the udid of an
-`Authenticate` is not compared with the subject of its identity (the server sets that subject, [Device
-identities](#device-identities)).
+Not covered (follow-ups): NanoHUB does not give the identity of a device to the webhook, so the udid of an `Authenticate` is not compared with the subject of its identity (the server sets that subject, [Device identities](#device-identities)).
 
 ## Keys and certificates
 
@@ -524,7 +513,7 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 
 - `0`: an invalid configuration, every invalid variable is logged (a restart does not fix it).
 - `1`: a listener failed or the data directory is not writable.
-- The healthcheck is the program: `mcloud-mdm -healthcheck` asks `/healthz` of the device listener.
+- The healthcheck is the program: `mcloud-mdm -healthcheck` asks `/healthz` of the device listener, every 20 s (timeout 5 s, 3 retries, start period 10 s); `mcloud-mdm -version` prints the version.
 
 ## Development
 
@@ -533,13 +522,17 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 | `make lint` | `tests/lint.sh`: the shared linters, gofmt, go vet, go mod tidy |
 | `make test` | `go test -race ./...`: SCEP (one-time challenges, renewal), the profiles, the state, the admin API, the webhook, Android (a fake Headwind MDM) and `android/hmdm-entrypoint.sh` (the context it writes, the checked downloads with a fake wget) |
 | `make docker` | `tests/image_test.sh`: the image, its configuration, exit codes, startup, both listeners and the CA kept in the volume |
-| `make agent` | builds the Android agent (not part of `make check`) |
+| `make agent` | builds the Android agent `bin/mcloud-mdm-agent.apk` with the signing key of `AGENT_KEYSTORE` and `AGENT_KEYSTORE_PASSWORD` (not part of `make check`) |
 | `make android-e2e` | `tests/android_e2e.sh`: the agent of `bin/` (`make agent` with a test key) on the adb device of the machine, an emulator, never a device of a farm: Headwind MDM, mcloud-mdm and nginx with a pinned certificate in docker; the enrollment with the secret of the device, a signed command, the shared secret refused, the release (not part of `make check`; CI: `android-e2e.yml` on an Android 14 emulator for the changes of the Android part) |
-| `make check` | all of them |
+| `make check` | `make lint`, `make test` and `make docker`, every one of them, as CI; fails when one failed |
 
-The jobs of the tests of CI (`tests`, `docker` and `android-e2e`) skip their steps on the code that passed them before, e.g. after a change of the documentation only (the patterns of `.github/tested-tree-ignore`, README.md#the-tested-trees of mcloud-conventions).
+`make build`, `make push` and `make binary` build the image and the program, see [Build](#build).
 
-The conventions of the repository are in [CONVENTIONS.md](CONVENTIONS.md).
+CI (`.github/workflows/ci.yml`) runs on pushes and pull requests to `develop` and `main`, on the tags of the releases and by hand: the jobs `lint` (the reusable workflow of mcloud-conventions), `private-values` (no value of a real farm, CONVENTIONS.md#private-values), `tests` (`make test`) and `docker` (`make docker`), then `publish` (the image, see [Build](#build)) and, for a tag, `release`; `.github/workflows/android-e2e.yml` runs `make android-e2e` for the pull requests that change the Android part and by hand. The jobs of the tests of CI (`tests`, `docker` and `android-e2e`) skip their steps on the code that passed them before, e.g. after a change of the documentation only (the patterns of `.github/tested-tree-ignore`, README.md#the-tested-trees of mcloud-conventions).
+
+Dependabot (`.github/dependabot.yml`) opens one pull request a week per ecosystem (a group of its updates; the security updates stay one pull request each): the GitHub Actions, the images of the `Dockerfile` (`docker`) and the Go modules (`gomod`); the shared linters of `tests/requirements-lint.txt` are updated in mcloud-conventions.
+
+The conventions of the style, the formatting and the tooling of this repository are in [CONVENTIONS.md](CONVENTIONS.md), the same in all the MCloud repositories.
 
 ## Support
 
