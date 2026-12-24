@@ -5,7 +5,6 @@
 .venv
 bin
 tests
-VERSION
 *.md
 .DS_Store
 **/.DS_Store
