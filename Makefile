@@ -35,9 +35,9 @@ PLATFORMS ?= linux/amd64,linux/arm64
 PUSH_OUTPUT ?= --tag $(IMAGE_REPO):$(VERSION) --push
 PUSH_CACHE ?=
 
-.PHONY: help check lint test docker build push binary agent android-e2e
+.PHONY: help check lint test docker release build push binary agent android-e2e
 
-check: ## everything below but build and push, as CI runs it; every step runs, the failed ones fail the target
+check: ## everything below but release, build and push, as CI runs it; every step runs, the failed ones fail the target
 	@status=0; for target in lint test docker; do $(MAKE) --no-print-directory $$target || status=1; done; exit $$status
 
 lint: $(VENV)/.installed ## the linters and the text file checks (tests/lint.sh), gofmt, go vet and go mod tidy
@@ -52,6 +52,9 @@ test: ## the Go tests with the race detector: SCEP, the profiles, the state, the
 
 docker: ## DOCKER_TESTS: the image is built once, IMAGE overrides its tag and REBUILD=true rebuilds it
 	@status=0; for t in $(DOCKER_TESTS); do $$t || status=1; done; exit $$status
+
+release: ## the pull request of a release into main: make release VERSION=<X.Y or X.Y.Z>
+	tests/release.sh "$(VERSION)"
 
 build: ## the image IMAGE_REPO:VERSION for the platform of this machine: make build VERSION=<tag>
 	docker build --progress=plain --provenance=false --build-arg VERSION=$(VERSION) --tag $(IMAGE_REPO):$(VERSION) .

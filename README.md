@@ -27,14 +27,14 @@ The MDM service of [MCloud](https://github.com/zebrunner/mcloud) next to [NanoHU
 ## Build
 
 ```bash
-make build VERSION=1.1   # public.ecr.aws/zebrunner/mcloud-mdm:1.1 in the local docker
-make push VERSION=1.1    # built by docker buildx and pushed: docker login public.ecr.aws first
-make binary              # bin/mcloud-mdm for this machine, without docker
+make build VERSION=<version>   # public.ecr.aws/zebrunner/mcloud-mdm:<version> in the local docker
+make push VERSION=<version>    # built by docker buildx and pushed: docker login public.ecr.aws first
+make binary                    # bin/mcloud-mdm for this machine, without docker
 ```
 
 `make build` builds the image for the platform of this machine, `make push` builds `linux/amd64` and `linux/arm64` (`PLATFORMS`) with `docker buildx` and pushes them as one multi-platform image. `IMAGE_REPO` sets another repository, `VERSION` is the tag, the `org.opencontainers.image.version` label and the version of the program (`dev` by default, required by `push`). `make push` uses the buildx builder `mcloud` (docker-container driver), which it creates once. The Go image of the build stage builds the program for the target platform, so no platform is emulated.
 
-The file `VERSION` is the release in work (bumped by hand after a release, CONVENTIONS.md#versions). The images are `public.ecr.aws/zebrunner/mcloud-mdm`: CI publishes every merge into `develop` as `<VERSION>-develop-latest` (the newest one, the only image of `develop` kept; its label `org.opencontainers.image.version` is `<VERSION>-develop-<sha>`), a release is the tag `<VERSION>` of a merge of `develop` into `main` (CONVENTIONS.md#versions): its CI publishes `<VERSION>` and creates the GitHub release.
+The version is the tag of git of a release, no file keeps it (CONVENTIONS.md#versions). The images are `public.ecr.aws/zebrunner/mcloud-mdm`: CI publishes every merge into `develop` as `develop-latest` (the newest one, the only image of `develop` kept; its label `org.opencontainers.image.version` is `develop-<sha>`). A release is `make release VERSION=<version>` ([the releases](https://github.com/zebrunner/mcloud-conventions/blob/main/README.md#the-releases) of mcloud-conventions): it opens the pull request of `develop` into `main`, a maintainer merges it after its CI and tags the merge commit `<version>`; CI of the tag publishes `<version>` and creates the GitHub release.
 
 ## Run
 
@@ -43,7 +43,7 @@ NanoHUB trusts the SCEP CA of mcloud-mdm (`-ca`) and posts its webhook to the ad
 ```yaml
 services:
   mdm:
-    image: public.ecr.aws/zebrunner/mcloud-mdm:1.1-develop-latest
+    image: public.ecr.aws/zebrunner/mcloud-mdm:develop-latest
     environment:
       MDM_PUBLIC_URL: https://mcloud.example.com
       NANOHUB_URL: http://mdm-nanohub:9004
@@ -526,7 +526,7 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 | `make android-e2e` | `tests/android_e2e.sh`: the agent of `bin/` (`make agent` with a test key) on the adb device of the machine, an emulator, never a device of a farm: Headwind MDM, mcloud-mdm and nginx with a pinned certificate in docker; the enrollment with the secret of the device, a signed command, the shared secret refused, the release (not part of `make check`; CI: `android-e2e.yml` on an Android 14 emulator for the changes of the Android part) |
 | `make check` | `make lint`, `make test` and `make docker`, every one of them, as CI; fails when one failed |
 
-`make build`, `make push` and `make binary` build the image and the program, see [Build](#build).
+`make build`, `make push` and `make binary` build the image and the program, `make release VERSION=<version>` opens the pull request of a release into `main`, see [Build](#build).
 
 CI (`.github/workflows/ci.yml`) runs on pushes, pull requests and merge groups of `develop` and `main`, on the tags of the releases and by hand: the jobs `lint` (the reusable workflow of mcloud-conventions), `private-values` (no value of a real farm, CONVENTIONS.md#private-values), `tests` (`make test`) and `docker` (`make docker`), then `publish` (the image, see [Build](#build)) and, for a tag, `release`; `.github/workflows/android-e2e.yml` runs `make android-e2e` for the pull requests that change the Android part and by hand. The jobs of the tests of CI (`tests`, `docker` and `android-e2e`) skip their steps on the code that passed them before, e.g. after a change of the documentation only (the patterns of `.github/tested-tree-ignore`, README.md#the-tested-trees of mcloud-conventions). A pull request is merged through the merge queue of `develop`: `gh pr merge <number>`, without `--delete-branch`; the group tests the merge with the latest `develop` once, and its push skips the tests (README.md#the-merge-queue of mcloud-conventions).
 
