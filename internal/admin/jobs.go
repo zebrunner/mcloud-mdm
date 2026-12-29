@@ -195,15 +195,22 @@ func (s *Server) checkActions(platform string, actions []state.Action) error {
 				if _, ok := profile.FindPreset(a.Name); !ok {
 					return fmt.Errorf("no iOS preset %q", a.Name)
 				}
-			} else if err := android.CheckPreset(a.Name, a.On, a.Params); err != nil {
+			} else if err := s.Android.CheckPreset(a.Name, a.On, a.Params); err != nil {
 				return err
 			}
 		case "command":
 			if a.Name == "" {
 				return errors.New("a command without its name")
 			}
-			if platform == "android" && !slices.ContainsFunc(android.Commands, func(c *android.Command) bool { return c.Name == a.Name }) {
+			if platform != "android" {
+				continue
+			}
+			i := slices.IndexFunc(android.Commands, func(c *android.Command) bool { return c.Name == a.Name })
+			if i < 0 {
 				return fmt.Errorf("no Android command %q", a.Name)
+			}
+			if c := android.Commands[i]; c.Confirm != "" && strings.TrimSpace(a.Params["confirm"]) != c.Confirm {
+				return fmt.Errorf("%s: type %s to confirm", c.Title, c.Confirm)
 			}
 		case "push":
 			if platform != "ios" {
@@ -211,6 +218,21 @@ func (s *Server) checkActions(platform string, actions []state.Action) error {
 			}
 		default:
 			return fmt.Errorf("unknown action %q: preset, command or push", a.Kind)
+		}
+	}
+	return nil
+}
+
+// checkStored refuses the actions a set or a schedule may not keep: the commands that run once, confirmed
+func checkStored(platform string, actions []state.Action) error {
+	if platform != "android" {
+		return nil
+	}
+	for _, a := range actions {
+		for _, c := range android.Commands {
+			if a.Kind == "command" && c.Name == a.Name && c.Confirm != "" {
+				return fmt.Errorf("%s runs once from the commands: not in a set or a schedule", c.Title)
+			}
 		}
 	}
 	return nil
@@ -568,6 +590,9 @@ func (s *Server) jobStart(w http.ResponseWriter, _ *http.Request, body map[strin
 // setSave: {platform, name, actions: [...]}; the password of a preset is never stored
 func (s *Server) setSave(w http.ResponseWriter, _ *http.Request, body map[string]any) {
 	list, err := actions(body)
+	if err == nil {
+		err = checkStored(str(body, "platform"), list)
+	}
 	if err == nil {
 		err = s.checkActions(str(body, "platform"), list)
 	}

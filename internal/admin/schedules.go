@@ -96,6 +96,9 @@ func (s *Server) schedulesView(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) scheduleAdd(w http.ResponseWriter, _ *http.Request, body map[string]any) {
 	list, err := actions(body)
 	if err == nil {
+		err = checkStored(str(body, "platform"), list)
+	}
+	if err == nil {
 		err = s.checkActions(str(body, "platform"), list)
 	}
 	devices := stringList(body["devices"])

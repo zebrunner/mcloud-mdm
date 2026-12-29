@@ -416,6 +416,7 @@ func TestPayloads(t *testing.T) {
 		{"grant-permissions", map[string]string{"pkg": " , "}},
 		{"uninstall-app", map[string]string{"pkg": AgentPackage}},
 		{"raw", map[string]string{"type": "mcloudRelease"}},
+		{"raw", map[string]string{"type": "mcloudWipe"}},
 		{"raw", map[string]string{"type": "a b"}},
 	}
 	for _, tc := range bad {

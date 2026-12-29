@@ -210,3 +210,15 @@ func TestAndroidDeviceSecrets(t *testing.T) {
 		t.Errorf("valid: %+v %v", c, err)
 	}
 }
+
+func TestAndroidFRPAccounts(t *testing.T) {
+	v := valid()
+	v["MDM_ANDROID_FRP_ACCOUNTS"] = "100000000000000000001, 100000000000000000002"
+	if c, err := Load(env(v)); err != nil || c.AndroidFRPAccounts != "100000000000000000001,100000000000000000002" {
+		t.Errorf("valid: %+v %v", c, err)
+	}
+	v["MDM_ANDROID_FRP_ACCOUNTS"] = "user@example.com"
+	if _, err := Load(env(v)); err == nil || !strings.Contains(err.Error(), "MDM_ANDROID_FRP_ACCOUNTS") {
+		t.Errorf("an email: %v", err)
+	}
+}

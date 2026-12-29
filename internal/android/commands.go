@@ -40,6 +40,9 @@ type Command struct {
 	Danger bool    `json:"danger,omitempty"`
 	// Agent is the oldest agent that runs the command: an older one is refused
 	Agent string `json:"agent,omitempty"`
+	// Confirm is the word the admin types to send the command (the device leaves MDM): it runs once, never from a
+	// set or a schedule
+	Confirm string `json:"confirm,omitempty"`
 	// check validates the arguments together
 	check func(map[string]any) error
 }
@@ -226,6 +229,14 @@ var Commands = []*Command{
 			"as a regular app (adb uninstall " + AgentPackage + "); Delete removes the device from the server. " +
 			"Without the server: android/release.sh on the host of the device (the secret of the server is the token). " +
 			"adb alone cannot remove the device owner."},
+	{Name: "wipe", Group: "MDM", Title: "Wipe the device (factory reset without FRP)", Push: wipePush, Danger: true,
+		Agent: FRPAgent, Confirm: "WIPE",
+		Params: []Param{{Key: "external", Title: "erase the external storage (SD card) too", Type: "bool"}},
+		Hint: "wipeData (wipeDevice on Android 14+) with WIPE_RESET_PROTECTION_DATA: the device is erased and comes " +
+			"back to its Setup Wizard without asking for the Google account it had (no FRP). It leaves MDM and adb " +
+			"is off: someone on site passes the Setup Wizard (no account), turns USB debugging on and the host " +
+			"enrolls it again (./zebrunner.sh mdm enroll); its presets stay on the server. Samsung's Reactivation " +
+			"Lock (a Samsung account) still asks."},
 	{Name: "raw", Group: "MDM", Title: "Any push message", Push: "",
 		Params: []Param{{Key: "type", Title: "message type", Type: "text", Required: true, Default: "configUpdated"},
 			{Key: "payload", Title: "payload", Type: "json"}},
@@ -269,6 +280,9 @@ func validPath(p string) bool {
 // payload builds the JSON payload of the command from the arguments of the UI
 func (c *Command) payload(args map[string]string) (string, string, error) {
 	push := c.Push
+	if c.Confirm != "" && strings.TrimSpace(args["confirm"]) != c.Confirm {
+		return "", "", fmt.Errorf("%s: type %s to confirm", c.Title, c.Confirm)
+	}
 	out := map[string]any{}
 	for _, p := range c.Params {
 		v := strings.TrimSpace(args[p.Key])
@@ -363,6 +377,9 @@ func (c *Command) payload(args map[string]string) (string, string, error) {
 		}
 		if push == releasePush {
 			return "", "", errors.New("use the command Release")
+		}
+		if push == wipePush {
+			return "", "", errors.New("use the command Wipe the device")
 		}
 		if obj, ok := out["payload"]; ok {
 			data, _ := json.Marshal(obj)

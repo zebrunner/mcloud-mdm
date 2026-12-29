@@ -186,7 +186,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	if cfg.HeadwindURL != "" {
 		mgr := &android.Manager{HW: headwind.New(cfg.HeadwindURL, cfg.HeadwindLogin, cfg.HeadwindPassword),
 			PublicURL: cfg.HeadwindPublicURL, Secret: cfg.HeadwindSecret, MQTTPort: cfg.HeadwindMQTTPort,
-			Pins: cfg.HeadwindTLSPins}
+			Pins: cfg.HeadwindTLSPins, FRPAccounts: cfg.AndroidFRPAccounts}
 		if cfg.HeadwindTLSCAFile != "" {
 			raw, err := os.ReadFile(cfg.HeadwindTLSCAFile)
 			if err != nil {
