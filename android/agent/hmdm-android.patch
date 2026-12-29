@@ -10,8 +10,8 @@ index abcf02e..030398d 100644
 -        versionName "6.40"
 +        // MCloud: 6.40 of Headwind MDM, patch level 6 of mcloud-mdm (the factory reset protection policy and the wipe
 +        // without it): an update over MDM compares the code
-+        versionCode 15406
-+        versionName "6.40.6-mcloud"
++        versionCode 15407
++        versionName "6.40.7-mcloud"
          testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
          dataBinding {
              enabled = true
@@ -1223,10 +1223,10 @@ index 0000000..a1521e2
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java b/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java
 new file mode 100644
-index 0000000..a7eaf39
+index 0000000..ceba2ac
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java
-@@ -0,0 +1,540 @@
+@@ -0,0 +1,543 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.app.admin.DevicePolicyManager;
@@ -1675,7 +1675,9 @@ index 0000000..a7eaf39
 +        FactoryResetProtectionPolicy want = null;
 +        String text = "policy cleared (the account of the device)";
 +        if (on(frpOff)) {
-+            want = new FactoryResetProtectionPolicy.Builder().setFactoryResetProtectionEnabled(false).build();
++            // the accounts of a Builder are null until set: a policy without them fails in its parcel (size() of null)
++            want = new FactoryResetProtectionPolicy.Builder().setFactoryResetProtectionEnabled(false)
++                    .setFactoryResetProtectionAccounts(new ArrayList<>()).build();
 +            text = "off: no account after a reset";
 +        } else if (!list.isEmpty()) {
 +            want = new FactoryResetProtectionPolicy.Builder().setFactoryResetProtectionEnabled(true)
@@ -1704,7 +1706,8 @@ index 0000000..a7eaf39
 +        if (!policy.isFactoryResetProtectionEnabled()) {
 +            return "off";
 +        }
-+        List<String> accounts = new ArrayList<>(policy.getFactoryResetProtectionAccounts());
++        List<String> accounts = policy.getFactoryResetProtectionAccounts() == null ? new ArrayList<>()
++                : new ArrayList<>(policy.getFactoryResetProtectionAccounts());
 +        Collections.sort(accounts);
 +        return "accounts " + String.join(",", accounts);
 +    }
