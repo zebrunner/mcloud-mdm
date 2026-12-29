@@ -336,7 +336,7 @@ run_check "the power menu guard is enabled (an accessibility service of the agen
 # three tries: the quick settings of a slow emulator may not be open yet when the power button is looked for
 run_check "the power menu closes at once" wait_for 3 power_menu_closes
 
-section "the factory reset protection (6.40.6-mcloud)"
+section "the factory reset protection (6.40.7-mcloud)"
 check_contains "the preset frp-off" '"ok":true' "$(preset frp-off true)"
 run_check "the agent applies the policy" wait_for 120 frp_applied
 check_contains "the preset frp-accounts needs the accounts of the farm" "MDM_ANDROID_FRP_ACCOUNTS" "$(preset frp-accounts true)"

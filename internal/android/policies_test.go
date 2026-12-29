@@ -300,10 +300,10 @@ func TestFRPPresets(t *testing.T) {
 		t.Fatal(err)
 	}
 	installed(f, "SER001", "6.40.5-mcloud")
-	if err := m.SetPreset("SER001", "frp-off", true, nil); err == nil || !strings.Contains(err.Error(), "6.40.6-mcloud+") {
+	if err := m.SetPreset("SER001", "frp-off", true, nil); err == nil || !strings.Contains(err.Error(), "6.40.7-mcloud+") {
 		t.Errorf("an agent before the FRP policy: %v", err)
 	}
-	installed(f, "SER001", "6.40.6-mcloud")
+	installed(f, "SER001", "6.40.7-mcloud")
 	// no account given and none of the farm
 	if err := m.SetPreset("SER001", "frp-accounts", true, nil); err == nil || !strings.Contains(err.Error(), "MDM_ANDROID_FRP_ACCOUNTS") {
 		t.Errorf("no account: %v", err)
@@ -368,7 +368,7 @@ func TestWipe(t *testing.T) {
 	if _, err := m.Enroll("SER001", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	installed(f, "SER001", "6.40.6-mcloud")
+	installed(f, "SER001", "6.40.7-mcloud")
 	// the device leaves MDM: never without the word of the confirmation
 	for _, args := range []map[string]string{nil, {"confirm": "wipe"}, {"confirm": "yes"}} {
 		if err := m.Send("SER001", "wipe", args); err == nil || !strings.Contains(err.Error(), "type WIPE to confirm") {
@@ -389,7 +389,7 @@ func TestWipe(t *testing.T) {
 		t.Errorf("pushes: %v", pushes)
 	}
 	installed(f, "SER001", "6.40.5-mcloud")
-	if err := m.Send("SER001", "wipe", map[string]string{"confirm": "WIPE"}); err == nil || !strings.Contains(err.Error(), "6.40.6-mcloud+") {
+	if err := m.Send("SER001", "wipe", map[string]string{"confirm": "WIPE"}); err == nil || !strings.Contains(err.Error(), "6.40.7-mcloud+") {
 		t.Errorf("an agent before the wipe: %v", err)
 	}
 }
