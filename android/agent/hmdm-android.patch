@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle b/app/build.gradle
-index abcf02e..5388872 100644
+index abcf02e..030398d 100644
 --- a/app/build.gradle
 +++ b/app/build.gradle
 @@ -41,8 +41,10 @@ android {
@@ -8,10 +8,10 @@ index abcf02e..5388872 100644
          targetSdkVersion 34
 -        versionCode 15400
 -        versionName "6.40"
-+        // MCloud: 6.40 of Headwind MDM, patch level 5 of mcloud-mdm (a setup with the shared secret keeps the server
-+        // and the TLS trust): an update over MDM compares the code
-+        versionCode 15405
-+        versionName "6.40.5-mcloud"
++        // MCloud: 6.40 of Headwind MDM, patch level 6 of mcloud-mdm (the factory reset protection policy and the wipe
++        // without it): an update over MDM compares the code
++        versionCode 15406
++        versionName "6.40.6-mcloud"
          testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
          dataBinding {
              enabled = true
@@ -269,10 +269,10 @@ index 8d9a16f..45682e5 100644
 
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Commands.java b/app/src/main/java/com/hmdm/launcher/mcloud/Commands.java
 new file mode 100644
-index 0000000..bc8e8e6
+index 0000000..db14b99
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Commands.java
-@@ -0,0 +1,589 @@
+@@ -0,0 +1,618 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.app.PendingIntent;
@@ -339,6 +339,7 @@ index 0000000..bc8e8e6
 +    public static final String UNINSTALL_BLOCK = "mcloudUninstallBlock";
 +    public static final String HIDE_APP = "mcloudHideApp";
 +    public static final String BUGREPORT = "mcloudBugreport";
++    public static final String WIPE = "mcloudWipe";
 +
 +    static final String KEY_CA = "ca";
 +    static final String KEY_UNINSTALL_BLOCKED = "uninstallBlocked";
@@ -351,6 +352,8 @@ index 0000000..bc8e8e6
 +    static final int DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 +    static final String INSTALL_RESULT = "com.hmdm.launcher.mcloud.INSTALL_RESULT";
 +    static final String BUGREPORTS = "bugreports";
++    // the time the device log of the wipe has to reach the server
++    static final long WIPE_DELAY_MS = 10_000;
 +
 +    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 +
@@ -391,6 +394,9 @@ index 0000000..bc8e8e6
 +                break;
 +            case BUGREPORT:
 +                command = () -> bugreport(app);
++                break;
++            case WIPE:
++                command = () -> wipe(app, payload);
 +                break;
 +            default:
 +                return false;
@@ -817,6 +823,29 @@ index 0000000..bc8e8e6
 +        });
 +    }
 +
++    // ---- wipe
++
++    /**
++     * wipe resets the device to its factory settings with its factory reset protection data: the Setup Wizard asks
++     * for no Google account after it. The device owner goes, the no_factory_reset restriction does not stop it.
++     */
++    static void wipe(Context context, JSONObject payload) throws Exception {
++        int flags = DevicePolicyManager.WIPE_RESET_PROTECTION_DATA;
++        boolean external = "1".equals(payload.optString("external"));
++        if (external) {
++            flags |= DevicePolicyManager.WIPE_EXTERNAL_STORAGE;
++        }
++        log(context, true, "wiping the device in " + WIPE_DELAY_MS / 1000 + " s: a factory reset without the factory "
++                + "reset protection" + (external ? ", the external storage too" : ""));
++        Thread.sleep(WIPE_DELAY_MS);
++        // an app targeting Android 14 wipes the device by wipeDevice (wipeData throws there)
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++            dpm(context).wipeDevice(flags);
++        } else {
++            dpm(context).wipeData(flags);
++        }
++    }
++
 +    // ---- release
 +
 +    static void revert(Context context, DevicePolicyManager dpm, ComponentName admin) {
@@ -1194,13 +1223,14 @@ index 0000000..a1521e2
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java b/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java
 new file mode 100644
-index 0000000..2fa8841
+index 0000000..a7eaf39
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/Policies.java
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,540 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.app.admin.DevicePolicyManager;
++import android.app.admin.FactoryResetProtectionPolicy;
 +import android.app.admin.FreezePeriod;
 +import android.app.admin.SystemUpdatePolicy;
 +import android.content.ComponentName;
@@ -1246,6 +1276,8 @@ index 0000000..2fa8841
 +    public static final String PRIVATE_DNS = "mcloud.privateDns";
 +    public static final String BATTERY_LIMIT = "mcloud.batteryLimit";
 +    public static final String POWER_GUARD = "mcloud.powerGuard";
++    public static final String FRP_OFF = "mcloud.frpOff";
++    public static final String FRP_ACCOUNTS = "mcloud.frpAccounts";
 +
 +    // Samsung (One UI 6+): Settings > Battery > Battery protection; 1 Maximum (stops at 80%), 3 Basic (100%, again
 +    // from 95%), 0 off. The device owner cannot set it (no setGlobalSetting of it): WRITE_SECURE_SETTINGS
@@ -1266,6 +1298,7 @@ index 0000000..2fa8841
 +    private static final String KEY_STAY_ON = "stayOn";
 +    private static final String KEY_PRIVATE_DNS = "privateDns";
 +    private static final String KEY_PROTECT_BATTERY = "protectBattery";
++    private static final String KEY_FRP = "frp";
 +    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 +
 +    private Policies() {
@@ -1300,6 +1333,8 @@ index 0000000..2fa8841
 +        run(context, "private DNS", () -> privateDns(context, dpm, admin, settings.getAppPreference(pkg, PRIVATE_DNS)));
 +        run(context, "battery limit", () -> batteryLimit(context, settings.getAppPreference(pkg, BATTERY_LIMIT)));
 +        run(context, "power menu guard", () -> powerGuard(context, settings.getAppPreference(pkg, POWER_GUARD)));
++        run(context, "factory reset protection", () -> frp(context, dpm, admin, settings.getAppPreference(pkg, FRP_OFF),
++                settings.getAppPreference(pkg, FRP_ACCOUNTS)));
 +    }
 +
 +    private static void run(Context context, String name, Runnable policy) {
@@ -1608,6 +1643,72 @@ index 0000000..2fa8841
 +        RemoteLogger.log(context, Const.LOG_INFO, "MCloud: power menu guard " + (on(value) ? "on" : "off"));
 +    }
 +
++    /**
++     * frp sets the factory reset protection policy (Android 11+): FRP off wins over the accounts of the farm; with
++     * both off the policy of the agent is cleared (null: the account of the device unlocks it again).
++     */
++    static void frp(Context context, DevicePolicyManager dpm, ComponentName admin, String frpOff, String accounts) {
++        if (frpOff == null && accounts == null) {
++            return;
++        }
++        List<String> list = new ArrayList<>();
++        if (accounts != null && !off(accounts)) {
++            for (String a : accounts.split(",")) {
++                if (!a.trim().isEmpty()) {
++                    list.add(a.trim());
++                }
++            }
++        }
++        boolean clear = !on(frpOff) && list.isEmpty();
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
++            if (!clear) {
++                RemoteLogger.log(context, Const.LOG_WARN, "MCloud: factory reset protection policy: not supported "
++                        + "before Android 11");
++            }
++            return;
++        }
++        SharedPreferences prefs = prefs(context);
++        // no policy of the agent: nothing to clear (and no call on a device without FRP)
++        if (clear && !prefs.getBoolean(KEY_FRP, false)) {
++            return;
++        }
++        FactoryResetProtectionPolicy want = null;
++        String text = "policy cleared (the account of the device)";
++        if (on(frpOff)) {
++            want = new FactoryResetProtectionPolicy.Builder().setFactoryResetProtectionEnabled(false).build();
++            text = "off: no account after a reset";
++        } else if (!list.isEmpty()) {
++            want = new FactoryResetProtectionPolicy.Builder().setFactoryResetProtectionEnabled(true)
++                    .setFactoryResetProtectionAccounts(list).build();
++            text = "with " + list.size() + " account(s) of the farm";
++        }
++        try {
++            if (describe(dpm.getFactoryResetProtectionPolicy(admin)).equals(describe(want))) {
++                return;
++            }
++            dpm.setFactoryResetProtectionPolicy(admin, want);
++        } catch (UnsupportedOperationException e) {
++            // a device without the partition of the FRP data (an emulator)
++            RemoteLogger.log(context, Const.LOG_WARN, "MCloud: factory reset protection policy: not supported on this "
++                    + "device");
++            return;
++        }
++        prefs.edit().putBoolean(KEY_FRP, want != null).apply();
++        RemoteLogger.log(context, Const.LOG_INFO, "MCloud: factory reset protection " + text);
++    }
++
++    static String describe(FactoryResetProtectionPolicy policy) {
++        if (policy == null) {
++            return "none";
++        }
++        if (!policy.isFactoryResetProtectionEnabled()) {
++            return "off";
++        }
++        List<String> accounts = new ArrayList<>(policy.getFactoryResetProtectionAccounts());
++        Collections.sort(accounts);
++        return "accounts " + String.join(",", accounts);
++    }
++
 +    /** revert undoes what the policies and the commands of the agent changed (the release of the device). */
 +    public static void revert(Context context) {
 +        DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
@@ -1639,6 +1740,11 @@ index 0000000..2fa8841
 +        });
 +        run(context, "release: battery limit", () -> batteryLimit(context, "0"));
 +        run(context, "release: power menu guard", () -> powerGuard(context, "0"));
++        run(context, "release: factory reset protection", () -> {
++            if (prefs.getBoolean(KEY_FRP, false) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++                dpm.setFactoryResetProtectionPolicy(admin, null);
++            }
++        });
 +        Commands.revert(context, dpm, admin);
 +        prefs.edit().clear().commit();
 +    }
@@ -2048,10 +2154,10 @@ index 0000000..059d247
 +}
 diff --git a/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java b/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java
 new file mode 100644
-index 0000000..26f2837
+index 0000000..bc8aaca
 --- /dev/null
 +++ b/app/src/main/java/com/hmdm/launcher/mcloud/SetupProvider.java
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,265 @@
 +package com.hmdm.launcher.mcloud;
 +
 +import android.content.ContentProvider;
@@ -2105,8 +2211,9 @@ index 0000000..26f2837
 +    private static final int SHELL_UID = 2000;
 +    private static final int ROOT_UID = 0;
 +    // what this agent accepts, for the enroll scripts: the TLS pin, the staged parameters of "content write", the
-+    // secret of the device (auth=device), lock: a setup with the shared secret keeps the server and the TLS trust
-+    private static final String FEATURES = "pin,staged,device,policies,secure,lock";
++    // secret of the device (auth=device), lock: a setup with the shared secret keeps the server and the TLS trust,
++    // frp: the factory reset protection policy and the wipe without it
++    private static final String FEATURES = "pin,staged,device,policies,secure,lock,frp";
 +
 +    @Override
 +    public boolean onCreate() {

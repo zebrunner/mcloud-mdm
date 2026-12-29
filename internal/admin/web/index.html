@@ -515,6 +515,12 @@ function renderCounters() {
   $("formSave").disabled = !acts.length;
 }
 
+// the parameters of the iOS presets chosen from a list: the first value is the default
+const selectParams = {
+  encryption: {title: "encryption", values: ["Any", "WPA2", "WPA3", "WPA", "None"]},
+  power: {title: "power: locked (Wi-Fi cannot be turned off) or user (the user can turn Wi-Fi off, MDM cannot reach the device while it is off)", values: ["locked", "user"]},
+};
+
 function buildPresetForm() {
   const p = cur(), box = $("presetForm"); box.innerHTML = "";
   for (const x of p.presets) {
@@ -533,14 +539,14 @@ function buildPresetForm() {
       p.params[x.name] ||= {};
       for (const key of x.params) {
         let input;
-        if (key === "encryption") {
-          input = el("select", {title: "encryption"});
-          for (const v of ["Any", "WPA2", "WPA3", "WPA", "None"]) input.append(el("option", {text: v}));
+        if (selectParams[key]) {
+          input = el("select", {title: selectParams[key].title});
+          for (const v of selectParams[key].values) input.append(el("option", {text: v}));
         } else {
           const hint = (x.param_hints || {})[key] || key;
           input = el("input", {type: key === "password" ? "password" : "text", placeholder: hint, autocomplete: "off", title: key === "password" ? "never stored: asked again when a set is applied" : hint});
         }
-        input.value = p.params[x.name][key] || (key === "encryption" ? "Any" : "");
+        input.value = p.params[x.name][key] || (selectParams[key] ? selectParams[key].values[0] : "");
         input.oninput = input.onchange = () => { p.params[x.name][key] = input.value; };
         params.append(input);
       }
@@ -622,6 +628,16 @@ async function runActions(actions, title, devs = targets()) {
       if (v === null) return;
       if (v.v) a.params = {...(a.params || {}), [prm.key]: v.v};
     }
+  }
+  // a command the device leaves MDM with (Wipe): the word of the command typed, once, never a schedule
+  for (const a of actions) {
+    const c = view === "android" && a.kind === "command" ? P.android.commands.find(x => x.name === a.name) : null;
+    if (!c || !c.confirm) continue;
+    const v = await ask(`${c.title} on ${devs.length} device${devs.length > 1 ? "s" : ""}: ${devs.slice(0, 6).map(d => d.name || short(d.id)).join(", ")}${devs.length > 6 ? ", ..." : ""}.\n\n${c.hint}\n\nType ${c.confirm} to confirm.`,
+      [{key: "v", label: `type ${c.confirm}`}], "Continue");
+    if (v === null) return;
+    if (v.v.trim() !== c.confirm) return toast(`not confirmed: type ${c.confirm}`);
+    a.params = {...(a.params || {}), confirm: c.confirm};
   }
   const danger = dangerous(actions);
   let text = `${title ? title + "\n\n" : ""}${describe(actions)}\n\non ${devs.length} device${devs.length > 1 ? "s" : ""}: ${devs.slice(0, 6).map(d => d.name || short(d.id)).join(", ")}${devs.length > 6 ? ", ..." : ""}`;
@@ -734,7 +750,8 @@ function chooseCommand(name) {
   const key = view === "ios" ? c.type : c.name;
   $("catalog").value = key; localStorage.setItem("cmd-" + view, key);
   $("cmdHint").textContent = c.hint || "";
-  $("cmdNote").textContent = [c.supervised ? "supervised only" : "", c.danger ? "changes the devices: asks first" : ""].filter(Boolean).join(" - ");
+  $("cmdNote").textContent = [c.supervised ? "supervised only" : "", c.danger ? "changes the devices: asks first" : "",
+    c.confirm ? `type ${c.confirm} to confirm, never in a set or a schedule` : ""].filter(Boolean).join(" - ");
   $("cmdArgsIOS").style.display = view === "ios" ? "" : "none";
   $("cmdArgsAndroid").style.display = view === "android" ? "" : "none";
   if (view === "ios") { $("args").value = JSON.stringify(c.args, null, 2); return; }
@@ -1030,7 +1047,10 @@ async function init() {
   $("formClear").onclick = () => { const p = cur(); p.form = {}; p.params = {}; p.extra = []; p.setName = ""; buildPresetForm(); };
   $("catalog").onchange = () => chooseCommand($("catalog").value);
   $("cmdSend").onclick = () => { const a = commandAction(); if (a) runActions([a]); };
-  $("cmdAdd").onclick = () => { const a = commandAction(); if (!a) return; cur().extra.push(a); renderFormCommands(); renderCounters(); toast(`${commandTitle(a.name)} added to the set (Settings)`); };
+  $("cmdAdd").onclick = () => { const a = commandAction(); if (!a) return;
+    const c = view === "android" ? P.android.commands.find(x => x.name === a.name) : null;
+    if (c && c.confirm) return toast(`${c.title} runs once: not in a set`);
+    cur().extra.push(a); renderFormCommands(); renderCounters(); toast(`${commandTitle(a.name)} added to the set (Settings)`); };
   $("cmdPush").onclick = () => runActions([{kind: "push"}]);
   $("dataFile").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;

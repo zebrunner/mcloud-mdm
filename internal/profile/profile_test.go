@@ -106,6 +106,22 @@ func TestPresets(t *testing.T) {
 	if _, err := wifi.Build("Org", map[string]string{"ssid": "x", "encryption": "ROT13"}); err == nil {
 		t.Error("an unknown encryption is accepted")
 	}
+	// a saved set without power is locked, as before the parameter
+	for power, locked := range map[string]bool{"": true, "locked": true, "user": false} {
+		data, err := wifi.Build("Org", map[string]string{"ssid": "Farm", "power": power})
+		if err != nil {
+			t.Fatalf("power %q: %v", power, err)
+		}
+		m := decode(t, data)
+		access := payloads(t, m)["com.apple.applicationaccess"]
+		if _, on := access["forceWiFiPowerOn"]; on != locked || access["forceWiFiToAllowedNetworksOnly"] != true ||
+			m["PayloadIdentifier"] != wifi.ID {
+			t.Errorf("power %q: %v %v", power, m["PayloadIdentifier"], access)
+		}
+	}
+	if _, err := wifi.Build("Org", map[string]string{"ssid": "x", "power": "off"}); err == nil {
+		t.Error("an unknown power is accepted")
+	}
 	bt, _ := FindPreset("bluetooth-off")
 	if len(bt.Before) != 1 || bt.Before[0].RequestType != "Settings" {
 		t.Errorf("bluetooth before: %v", bt.Before)

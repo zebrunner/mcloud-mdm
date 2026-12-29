@@ -27,10 +27,14 @@ The MDM service of [MCloud](https://github.com/zebrunner/mcloud) next to [NanoHU
 ## Build
 
 ```bash
-make build VERSION=1.0.3
+make build VERSION=<version>   # public.ecr.aws/zebrunner/mcloud-mdm:<version> in the local docker
+make push VERSION=<version>    # built by docker buildx and pushed: docker login public.ecr.aws first
+make binary                    # bin/mcloud-mdm for this machine, without docker
 ```
 
-The images are `public.ecr.aws/zebrunner/mcloud-mdm`: CI publishes every merge into `develop` as `<VERSION>-develop-latest` (the newest one, the only image of `develop` kept; its label `org.opencontainers.image.version` is `<VERSION>-develop-<sha>`), a release is the tag `<VERSION>` of a merge of `develop` into `main` (CONVENTIONS.md#versions): its CI publishes `<VERSION>` and creates the GitHub release.
+`make build` builds the image for the platform of this machine, `make push` builds `linux/amd64` and `linux/arm64` (`PLATFORMS`) with `docker buildx` and pushes them as one multi-platform image. `IMAGE_REPO` sets another repository, `VERSION` is the tag, the `org.opencontainers.image.version` label and the version of the program (`dev` by default, required by `push`). `make push` uses the buildx builder `mcloud` (docker-container driver), which it creates once. The Go image of the build stage builds the program for the target platform, so no platform is emulated.
+
+The version is the tag of git of a release, no file keeps it (CONVENTIONS.md#versions). The images are `public.ecr.aws/zebrunner/mcloud-mdm`: CI publishes every merge into `develop` as `develop-latest` (the newest one, the only image of `develop` kept; its label `org.opencontainers.image.version` is `develop-<sha>`). A release is `make release VERSION=<version>` ([the releases](https://github.com/zebrunner/mcloud-conventions/blob/main/README.md#the-releases) of mcloud-conventions): it opens the pull request of `develop` into `main`, a maintainer merges it after its CI and tags the merge commit `<version>`; CI of the tag publishes `<version>` and creates the GitHub release.
 
 ## Run
 
@@ -39,7 +43,7 @@ NanoHUB trusts the SCEP CA of mcloud-mdm (`-ca`) and posts its webhook to the ad
 ```yaml
 services:
   mdm:
-    image: public.ecr.aws/zebrunner/mcloud-mdm:1.0.3-develop-latest
+    image: public.ecr.aws/zebrunner/mcloud-mdm:develop-latest
     environment:
       MDM_PUBLIC_URL: https://mcloud.example.com
       NANOHUB_URL: http://mdm-nanohub:9004
@@ -101,7 +105,7 @@ Then, in the admin UI: upload the APNs push certificate and its key (the tab Pus
 | `MDM_ORG_NAME` | `Zebrunner MCloud` | the organization of the profiles and of the SCEP CA |
 | `MDM_TLS_CA_FILE` | | the PEM CA of a self-signed MDM server: the enrollment profile installs it and pins the MDM connection to it |
 | `MDM_CHALLENGE_TTL` | `10m` | the life of the one-time SCEP challenge of an enrollment profile |
-| `MDM_CERT_DAYS` | `365` | the validity of the device identities; a device renews its identity (RenewalReq signed by it) when the registry knows it and it is not revoked |
+| `MDM_CERT_DAYS` | `365` | the validity of the device identities, 1-3650 days; a device renews its identity (RenewalReq signed by it) when the registry knows it and it is not revoked |
 | `LOGGER_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARN` or `ERROR` |
 | `HMDM_URL` | | the API of Headwind MDM, e.g. `http://mdm-hmdm:8080`; empty: no Android |
 | `HMDM_LOGIN` | `admin` | the user of Headwind MDM |
@@ -117,6 +121,7 @@ Then, in the admin UI: upload the APNs push certificate and its key (the tab Pus
 | `MDM_ANDROID_SHARED_SECRET_ALLOWED` | `false` | `false`: every agent has its own secret: no setup or release carries `HMDM_SHARED_SECRET`, the gateway and the MQTT proxy refuse it (an agent before `6.40.2-mcloud` is cut off); needs `MDM_ANDROID_DEVICE_KEY` with `HMDM_URL`. `true` (an earlier farm, [Upgrade from the earlier defaults](#upgrade-from-the-earlier-defaults)): the agents not yet set up with the secret of their device keep the shared secret, logged at the start; `false` once none is left (`mcloud-mdm -android-agents`, the doctor of MCloud). With `true` the shared secret goes only into the setup and the release of a device whose agent never used its own secret |
 | `MDM_ANDROID_MQTT_LISTEN` | `:1883` | the MQTT proxy of the agents (plain MQTT: the TLS of the proxy of MCloud in front of it, `HMDM_MQTT_PORT`) |
 | `HMDM_MQTT_BROKER` | `<host of HMDM_URL>:31000` | the MQTT broker of Headwind MDM (`mqtt.server.uri`) the MQTT proxy connects the agents to; never published |
+| `MDM_ANDROID_FRP_ACCOUNTS` | | the Google accounts of the farm that unlock a device reset in its recovery mode with the preset `frp-accounts` and an empty parameter: their user IDs (digits, People API `people/<ID>`), up to 10, comma separated, e.g. `100000000000000000001,100000000000000000002`; empty: the preset needs its accounts in the admin UI ([Factory reset protection](#factory-reset-protection)) |
 | `MDM_ANDROID_LEGACY_SETUP` | `false` | `false`: the staged form only (the secret on the stdin of `content write`, in no command line of the device), a node or an agent without it is refused (`409`). `true`, an opt-in for Android 8 (no `content write`) and the agents without the staged form: the nodes also get the setup and the release command of the agent with its secret (the one of the device, and `HMDM_SHARED_SECRET` while allowed) in their arguments, which every process of the shell uid of the device reads in `/proc` (the remote debug of the users too): whoever reads it may set the agent up or release it. Logged at the start, see [Android](#android) |
 | `MDM_STF_URL` | | the API of STF (MCloud, `http://stf-api:3000`): the names, nodes and locations of the devices (the groups of the admin UI), whether a user has a device (the jobs on free devices only); empty: none of them |
 | `MDM_STF_TOKEN` | | an access token of STF (Settings, Keys) for `MDM_STF_URL`, read only; of an admin of STF: the device identities of the revoked nodes are revoked too (`GET /api/v1/nodes`, [Device identities](#device-identities)) |
@@ -210,6 +215,7 @@ The agent is the launcher of Headwind MDM ([hmdm-android](https://github.com/h-m
 - no `android:testOnly`, no backup: adb cannot remove the device owner (`dpm remove-active-admin`: "non-test admin"), uninstall the agent (`DELETE_FAILED_DEVICE_POLICY_MANAGER`), clear its data or disable it (checked on Android 12). Android keeps the test-only flag of the moment the device owner was set: `android/enroll.sh` sets the device owner of a test-only admin again.
 - no permission dialog of the agent; a crash on the first start without a configuration fixed.
 - the policies of a farm (`6.40.3-mcloud`, the feature `policies`): the settings `mcloud.*` of the agent in the configuration of its device (the presets of mcloud-mdm, [Presets and commands](#presets-and-commands)) and the early policies of Headwind MDM (the system update policy, Bluetooth, the time zone) apply after every configuration update in the background (`mcloud/Policies`): Headwind MDM applied the early ones only while the main activity of the agent lived, never on a farm device after a reboot (it keeps the system launcher). The push commands `mcloud*` (`mcloud/Commands`), the health of the device in its device info (`custom3`, [Health](#health)). The release undoes what they changed (the hidden apps, stay awake, the lock screen, the private DNS, the global proxy, the uninstall blocks, the managed configurations, the CAs and the APNs of the agent; `6.40.4-mcloud`: the battery protection of Samsung back to its value before, the power menu guard off).
+- the factory reset protection (`6.40.6-mcloud`, the feature `frp`): the policy of the presets `frp-off` and `frp-accounts` (`setFactoryResetProtectionPolicy`, Android 11+) and the push `mcloudWipe`, a factory reset without the FRP data ([Factory reset protection](#factory-reset-protection)); the release clears the policy of the agent.
 - the settings the device owner cannot set (`6.40.4-mcloud`, the feature `secure`): the agent requests `WRITE_SECURE_SETTINGS`, a development permission adb grants at the enrollment (`pm grant com.hmdm.launcher android.permission.WRITE_SECURE_SETTINGS`: `android/enroll.sh`, `./zebrunner.sh mdm enroll` of mcloud-agent); it writes the battery protection of Samsung (`protect_battery`) and enables its power menu guard (`mcloud/PowerGuard`, an accessibility service only the system binds: `BIND_ACCESSIBILITY_SERVICE`). `status` shows `secureSettings`, the health `secure`.
 - the agent reaches its server directly (OkHttp, the downloads of its configuration): the global proxy of the preset `proxy` is for the tests, a proxy that is down never cuts the device off MDM.
 - a `configUpdated` that comes while the agent fetches its configuration is no longer dropped (a job of several presets): the agent fetches it again.
@@ -226,7 +232,7 @@ The agent checks the server of every connection (the API, the files, MQTT over T
 - MQTT verifies the host name or the pin too (paho 1.2.0 ignored the answer of its host name verifier).
 - every setup replaces these settings (a setup without `pin` removes the pin). The agent trusts the CA of the setup alone: it no longer installs it as a user CA of the device, and its next setup (or the release) removes the one an older agent installed; until then it trusts its saved copy.
 
-`status` (`content call --uri content://com.hmdm.launcher.mcloud --method status`) shows `pinned`, `caTrusted` (a CA of the setup), `caInstalled` (a user CA of an older agent still on the device), `auth` (`device` or `shared`: the kind of its secret, never the secret) `secureSettings` (the grant of the enrollment) and `features=pin,staged,device,policies,secure,lock` (`pin,staged,device,policies,secure` before `6.40.5-mcloud`, `pin,staged,device,policies` before `6.40.4-mcloud`, `pin,staged,device` before `6.40.3-mcloud`, `pin,staged` before `6.40.2-mcloud`, an older agent has no `features`). The staged parameters (`content write`, Android 9+): one JSON object of the names of the extras, `baseUrl` for `--arg`, `mqttPort` a number:
+`status` (`content call --uri content://com.hmdm.launcher.mcloud --method status`) shows `pinned`, `caTrusted` (a CA of the setup), `caInstalled` (a user CA of an older agent still on the device), `auth` (`device` or `shared`: the kind of its secret, never the secret) `secureSettings` (the grant of the enrollment) and `features=pin,staged,device,policies,secure,lock,frp` (`pin,staged,device,policies,secure,lock` before `6.40.6-mcloud`, `pin,staged,device,policies,secure` before `6.40.5-mcloud`, `pin,staged,device,policies` before `6.40.4-mcloud`, `pin,staged,device` before `6.40.3-mcloud`, `pin,staged` before `6.40.2-mcloud`, an older agent has no `features`). The staged parameters (`content write`, Android 9+): one JSON object of the names of the extras, `baseUrl` for `--arg`, `mqttPort` a number:
 
 ```bash
 printf '%s' '{"baseUrl": "https://mcloud.example.com", "serverProject": "hmdm", "deviceId": "<serial>", "secret": "<secret>", "token": "<secret>", "mqttPort": 31443, "pin": "<pin>"}' \
@@ -236,7 +242,7 @@ adb -s <serial> shell content call --uri content://com.hmdm.launcher.mcloud --me
 
 They are bound to their method (`/setup`, `/release` with `{"token": "<secret>"}`), taken by its next call within 60 seconds, and a call with arguments while they wait is refused. `content` exits 0 on an error too: a script looks for `Result: Bundle[` on its stdout. Checked on an Android 16 emulator (API 36): the API, the APK download and MQTT with the pin of a self-signed certificate; a wrong pin refused, also when a CA of the setup trusts the certificate; the staged setup and release; an agent of the previous patch with a CA of the setup updated in place keeps its server, its next setup removes the user CA.
 
-The rollout of a new agent (version `6.40.5-mcloud`, code 15405; the same signing key, see [Signing key of the Android agent](#signing-key-of-the-android-agent)):
+The rollout of a new agent (version `6.40.6-mcloud`, code 15406; the same signing key, see [Signing key of the Android agent](#signing-key-of-the-android-agent)):
 
 1. `make agent` with the key of the farms; `keytool -printcert -jarfile bin/mcloud-mdm-agent.apk` shows the certificate of the deployed agent.
 2. Publish it: `configuration/mdm/android/mcloud-mdm-agent.apk` of MCloud (`MDM_ANDROID_AGENT_APK`), served at `/android/agent.apk`.
@@ -274,7 +280,7 @@ The migration of a running farm:
 
 ### Presets and commands
 
-A preset is a part of the configuration `mcloud-<serial>` of the device: user restrictions, fields of Headwind MDM and settings of the agent (`applicationSettings` of `com.hmdm.launcher`: `mcloud.stayOn`, `mcloud.keyguardOff`, `mcloud.lockInfo`, `mcloud.autoTime`, `mcloud.freeze` (the day it was turned on: on again it keeps it), `mcloud.hidePlayStore`, `mcloud.hideAlerts`, `mcloud.privateDns`, `mcloud.batteryLimit`, `mcloud.powerGuard` and `proxy` of Headwind MDM). Headwind MDM pushes `configUpdated` on a change, the agent applies it and the next sync (the device info, every 15 minutes) shows it. Off writes the value that undoes it (`0`, `auto`): the agent turns the policy back. A preset or a command of the agent `6.40.3-mcloud` (`6.40.4-mcloud`: `battery-limit`, `power-menu-off`) is refused for an older agent (the installed version of the device info, not `launcherVersion` of Headwind MDM, which is the version of the configuration: `6.40`; unknown before the first sync of the device, so the set of its enrollment runs). The state of a preset with settings needs the configuration read by its ID (the search of Headwind MDM has no settings): mcloud-mdm keeps them 2 minutes.
+A preset is a part of the configuration `mcloud-<serial>` of the device: user restrictions, fields of Headwind MDM and settings of the agent (`applicationSettings` of `com.hmdm.launcher`: `mcloud.stayOn`, `mcloud.keyguardOff`, `mcloud.lockInfo`, `mcloud.autoTime`, `mcloud.freeze` (the day it was turned on: on again it keeps it), `mcloud.hidePlayStore`, `mcloud.hideAlerts`, `mcloud.privateDns`, `mcloud.batteryLimit`, `mcloud.powerGuard`, `mcloud.frpOff`, `mcloud.frpAccounts` and `proxy` of Headwind MDM). Headwind MDM pushes `configUpdated` on a change, the agent applies it and the next sync (the device info, every 15 minutes) shows it. Off writes the value that undoes it (`0`, `auto`): the agent turns the policy back. A preset or a command of the agent `6.40.3-mcloud` (`6.40.4-mcloud`: `battery-limit`, `power-menu-off`; `6.40.6-mcloud`: `frp-off`, `frp-accounts`, Wipe) is refused for an older agent (the installed version of the device info, not `launcherVersion` of Headwind MDM, which is the version of the configuration: `6.40`; unknown before the first sync of the device, so the set of its enrollment runs). The state of a preset with settings needs the configuration read by its ID (the search of Headwind MDM has no settings): mcloud-mdm keeps them 2 minutes.
 
 | Preset | Android | Checked |
 | --- | --- | --- |
@@ -296,6 +302,8 @@ A preset is a part of the configuration `mcloud-<serial>` of the device: user re
 | `power-menu-off` | the power menu guard: an accessibility service of the agent closes the power menu of the system UI (`sec_global_actions_*` of Samsung, `global_actions_*` of AOSP) as soon as it opens: the side button, the quick panel, the lock screen; Restart is in it too (the command Reboot restarts the device). adb `reboot -p` is not stopped. Some apps (banking) refuse to run with an accessibility service | Galaxy S24: the menu of the quick panel gone after 0.9 s (its open animation included), "Power off" needs a second tap there; emulator: the menu closed |
 | `bluetooth-off` | Bluetooth off, `no_bluetooth` | Pixel 3 XL: restriction active, Bluetooth off; removed: restriction gone |
 | `erase-off` | `no_factory_reset` | Pixel 3 XL: restriction active |
+| `frp-off` | `setFactoryResetProtectionPolicy` with FRP disabled (Android 11+): no account after a reset in the recovery mode; wins over `frp-accounts`; off: the policy cleared | not on a device yet |
+| `frp-accounts` | `setFactoryResetProtectionPolicy` with the Google accounts of the farm (Android 11+): its parameter, or `MDM_ANDROID_FRP_ACCOUNTS` when empty; off: the policy cleared | not on a device yet |
 | `wifi-locked` | `no_config_wifi` | Pixel 3 XL: a local restriction of the user, active; removed |
 | `accounts-off` | `no_modify_accounts` | |
 | `users-off` | `no_add_user` | |
@@ -328,9 +336,22 @@ The commands are push messages (MQTT); the agent writes what it did into the dev
 | Exit the kiosk, permissive mode | `exitKiosk`, `permissiveMode` | no effect: the farm configuration has no kiosk |
 | Open the admin screen of the agent | `adminPanel` | opens WITHOUT the password: whoever sees the screen can change the server and clear the restrictions |
 | Release the device | `mcloudRelease` | the device owner removed, the changes of the presets and commands undone |
-| Any push message | any type | a JSON payload; `mcloudRelease` only by Release |
+| Wipe the device | `mcloudWipe` | a factory reset with `WIPE_RESET_PROTECTION_DATA` (`wipeDevice` on Android 14+, `wipeData` before), `external`: `WIPE_EXTERNAL_STORAGE` too; only with `"confirm": "WIPE"`, never in a set or a schedule ([Factory reset protection](#factory-reset-protection)); not on a device yet |
+| Any push message | any type | a JSON payload; `mcloudRelease` and `mcloudWipe` only by their commands |
 
 The history of the commands is kept in memory (the last 300). The agent also starts its services at every start of its process (the patch: a watchdog): `BOOT_COMPLETED` did not reach it once after a reboot on Android 12, and the system launcher of a farm device never starts it.
+
+### Factory reset protection
+
+A factory reset the device does not trust (the recovery mode, the bootloader) leaves it at its Setup Wizard asking for the password of the Google account it had (Factory Reset Protection, FRP): a farm device signed in to a test account then needs a person with that password. The reset also removes the device owner and turns adb off, so it needs a person on site anyway. `erase-off` forbids the reset in Settings; two presets decide what the device asks for after a reset in the recovery mode, on Android 11+ (`setFactoryResetProtectionPolicy` of the device owner; below Android 11 or on a device without the FRP data the device log tells it is not supported):
+
+- `frp-off`: FRP disabled: the Setup Wizard asks for no account. It wins over `frp-accounts`.
+- `frp-accounts`: FRP stays, but only the Google accounts of the farm unlock the device, not the account a tester signed in with. The accounts are the parameter of the preset or, empty, `MDM_ANDROID_FRP_ACCOUNTS` of `mdm.env` (a saved set keeps the empty parameter: it takes the setting of the moment). An account is the user ID of the Google account, digits: `resourceName` `people/<ID>` of the People API (`people/me`, e.g. in its API Explorer signed in to the account), not its email.
+- off (both): the policy of the agent is cleared (`null`), the account of the device unlocks it again; the release clears it too.
+
+Samsung honours the policy (through Knox); its Reactivation Lock (a Samsung account, Settings > Security) is separate: sign the devices out of their Samsung account or turn it off.
+
+The command Wipe the device (`mcloudWipe`) erases the device itself with its FRP data (`WIPE_RESET_PROTECTION_DATA`; `WIPE_EXTERNAL_STORAGE` too when checked): it comes back to its Setup Wizard without asking for an account, whatever the presets. The agent writes the wipe into the device log and waits 10 seconds for it to reach the server. The device leaves MDM and adb is off, so the admin UI asks to type `WIPE` (the API refuses the command without `"confirm": "WIPE"`), and a set or a schedule never keeps it. To enroll the device again: someone on site passes the Setup Wizard without an account, turns the developer options and USB debugging on and accepts the key of the host, then `./zebrunner.sh mdm enroll <device>` of mcloud-agent (or `android/enroll.sh`); the server keeps its configuration `mcloud-<serial>`, so its presets apply again at its first sync.
 
 ### Health
 
@@ -389,31 +410,16 @@ mcloud-agent (zebrunner/mcloud-agent): `./zebrunner.sh mdm <status|enroll|releas
 
 ### Node binding
 
-Every node has the same `MDM_ENROLL_TOKEN` behind stf-proxy: without more, a node could ask the MDM about any device of
-the farm, release it, enroll another udid or take the setup and the release of the Android agents with their secrets.
-With `MDM_ENFORCE_NODE_BINDING=true` (the default; it needs `MDM_STF_URL` and `MDM_STF_TOKEN`):
+Every node has the same `MDM_ENROLL_TOKEN` behind stf-proxy: without more, a node could ask the MDM about any device of the farm, release it, enroll another udid or take the setup and the release of the Android agents with their secrets. With `MDM_ENFORCE_NODE_BINDING=true` (the default; it needs `MDM_STF_URL` and `MDM_STF_TOKEN`):
 
-- stf-proxy passes the label of the node of the token in `X-MCloud-Node` (stf-api answers it to the `auth_request`,
-  `proxy.conf`; the header of the client is overwritten);
-- every node call names its device (`udid` or `serial`, also `GET /android/release` and `GET /mdm/enroll` then) and
-  mcloud-mdm asks STF (`GET /api/v1/devices/<serial>`, `MDM_STF_TOKEN`: an admin who sees every device) for its
-  `node`: another node, a device STF does not know or no node: `403 forbidden`, logged with the node and the device;
-  STF does not answer: `503`, nothing done;
-- no `X-MCloud-Node` (an stf or an mcloud without it): every node call is refused (`403`), logged as an error to update
-  them; fail closed;
-- the SCEP challenge of an enrollment profile is bound to its udid: it signs only a CSR whose subject is the one of that
-  device (`mcloud-mdm-<udid>-...`).
+- stf-proxy passes the label of the node of the token in `X-MCloud-Node` (stf-api answers it to the `auth_request`, `proxy.conf`; the header of the client is overwritten);
+- every node call names its device (`udid` or `serial`, also `GET /android/release` and `GET /mdm/enroll` then) and mcloud-mdm asks STF (`GET /api/v1/devices/<serial>`, `MDM_STF_TOKEN`: an admin who sees every device) for its `node`: another node, a device STF does not know or no node: `403 forbidden`, logged with the node and the device; STF does not answer: `503`, nothing done;
+- no `X-MCloud-Node` (an stf or an mcloud without it): every node call is refused (`403`), logged as an error to update them; fail closed;
+- the SCEP challenge of an enrollment profile is bound to its udid: it signs only a CSR whose subject is the one of that device (`mcloud-mdm-<udid>-...`).
 
-`MDM_ENFORCE_NODE_BINDING=false` (an earlier farm until its STF and proxy pass the node, logged at the start): every
-node acts on every device as before: it releases any device (`RemoveProfile` of iOS, the release of Android), renames
-and enrolls it, and gets the secret of every Android agent. mcloud-mdm has no other source of the node of a device than
-STF (the node of an enrollment is no proof: a device moves to another node), so it does not limit these calls without
-the binding: turn it on. A node gets the shared secret of Headwind MDM only for a device whose agent never used its own
-secret, and none with `MDM_ANDROID_SHARED_SECRET_ALLOWED=false`.
+`MDM_ENFORCE_NODE_BINDING=false` (an earlier farm until its STF and proxy pass the node, logged at the start): every node acts on every device as before: it releases any device (`RemoveProfile` of iOS, the release of Android), renames and enrolls it, and gets the secret of every Android agent. mcloud-mdm has no other source of the node of a device than STF (the node of an enrollment is no proof: a device moves to another node), so it does not limit these calls without the binding: turn it on. A node gets the shared secret of Headwind MDM only for a device whose agent never used its own secret, and none with `MDM_ANDROID_SHARED_SECRET_ALLOWED=false`.
 
-Not covered (follow-ups): NanoHUB does not give the identity of a device to the webhook, so the udid of an
-`Authenticate` is not compared with the subject of its identity (the server sets that subject, [Device
-identities](#device-identities)).
+Not covered (follow-ups): NanoHUB does not give the identity of a device to the webhook, so the udid of an `Authenticate` is not compared with the subject of its identity (the server sets that subject, [Device identities](#device-identities)).
 
 ## Keys and certificates
 
@@ -487,7 +493,7 @@ Per farm (a test farm first):
 6. The supervision identity of the farm on its nodes ([Supervision identity](#supervision-identity)).
 7. Android: the accounts (Google) off the devices, `./zebrunner.sh mdm enroll <devices>` of mcloud-agent; the admin UI shows the device owner and a fresh sync.
 8. iOS: `./zebrunner.sh mdm supervise <devices>` of mcloud-agent erases, supervises and enrolls the devices (a window agreed with the users; `MDM_WIFI_SSID` of the hosts).
-9. The presets (the delay of the updates, no factory reset, ...).
+9. The presets (the delay of the updates, no factory reset, the factory reset protection with `MDM_ANDROID_FRP_ACCOUNTS`, ...).
 10. The backups: the volumes of MySQL, PostgreSQL and `/data` of mcloud-mdm (its SCEP CA: without it every iOS device enrolls again).
 
 ## Admin UI
@@ -512,7 +518,14 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 | `bluetooth-off` | `Settings` Bluetooth off, then `allowBluetoothModification: false` | restriction active |
 | `airdrop-off` | `allowAirDrop: false` | restriction active |
 | `erase-off` | `allowEraseContentAndSettings: false`, `allowUIConfigurationProfileInstallation: false` | |
-| `wifi-allowed-only` | `com.apple.wifi.managed` + `forceWiFiToAllowedNetworksOnly`, `forceWiFiPowerOn` | the SSID and the password are typed in the UI, not stored |
+| `wifi-allowed-only` | `com.apple.wifi.managed` + `forceWiFiToAllowedNetworksOnly`, `forceWiFiPowerOn` (the parameter `power`: `locked`, the default, or `user` without it) | the SSID and the password are typed in the UI, not stored |
+
+`wifi-allowed-only` keeps the devices on the networks of the profiles: `forceWiFiToAllowedNetworksOnly`. Its parameter `power`, a list in the admin UI:
+
+- `locked` (the default; a saved set without it too): `forceWiFiPowerOn`, Wi-Fi cannot be turned off and MDM keeps its connection;
+- `user`: the user can turn Wi-Fi off, e.g. for the offline tests of an app. While Wi-Fi is off MDM cannot reach the device (its commands wait in the queue until it connects again); a USB device stays in STF and WDA.
+
+The profile keeps its identifier with both values: applying the preset with the other value replaces the installed profile.
 
 ## Limitations
 
@@ -524,7 +537,7 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 
 - `0`: an invalid configuration, every invalid variable is logged (a restart does not fix it).
 - `1`: a listener failed or the data directory is not writable.
-- The healthcheck is the program: `mcloud-mdm -healthcheck` asks `/healthz` of the device listener.
+- The healthcheck is the program: `mcloud-mdm -healthcheck` asks `/healthz` of the device listener, every 20 s (timeout 5 s, 3 retries, start period 10 s); `mcloud-mdm -version` prints the version.
 
 ## Development
 
@@ -533,13 +546,17 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 | `make lint` | `tests/lint.sh`: the shared linters, gofmt, go vet, go mod tidy |
 | `make test` | `go test -race ./...`: SCEP (one-time challenges, renewal), the profiles, the state, the admin API, the webhook, Android (a fake Headwind MDM) and `android/hmdm-entrypoint.sh` (the context it writes, the checked downloads with a fake wget) |
 | `make docker` | `tests/image_test.sh`: the image, its configuration, exit codes, startup, both listeners and the CA kept in the volume |
-| `make agent` | builds the Android agent (not part of `make check`) |
+| `make agent` | builds the Android agent `bin/mcloud-mdm-agent.apk` with the signing key of `AGENT_KEYSTORE` and `AGENT_KEYSTORE_PASSWORD` (not part of `make check`) |
 | `make android-e2e` | `tests/android_e2e.sh`: the agent of `bin/` (`make agent` with a test key) on the adb device of the machine, an emulator, never a device of a farm: Headwind MDM, mcloud-mdm and nginx with a pinned certificate in docker; the enrollment with the secret of the device, a signed command, the shared secret refused, the release (not part of `make check`; CI: `android-e2e.yml` on an Android 14 emulator for the changes of the Android part) |
-| `make check` | all of them |
+| `make check` | `make lint`, `make test` and `make docker`, every one of them, as CI; fails when one failed |
 
-The jobs of the tests of CI (`tests`, `docker` and `android-e2e`) skip their steps on the code that passed them before, e.g. after a change of the documentation only (the patterns of `.github/tested-tree-ignore`, README.md#the-tested-trees of mcloud-conventions).
+`make build`, `make push` and `make binary` build the image and the program, `make release VERSION=<version>` opens the pull request of a release into `main`, see [Build](#build).
 
-The conventions of the repository are in [CONVENTIONS.md](CONVENTIONS.md).
+CI (`.github/workflows/ci.yml`) runs on pushes, pull requests and merge groups of `develop` and `main`, on the tags of the releases and by hand: the jobs `lint` (the reusable workflow of mcloud-conventions), `private-values` (no value of a real farm, CONVENTIONS.md#private-values), `tests` (`make test`) and `docker` (`make docker`), then `publish` (the image, see [Build](#build)) and, for a tag, `release`; `.github/workflows/android-e2e.yml` runs `make android-e2e` for the pull requests that change the Android part and by hand. The jobs of the tests of CI (`tests`, `docker` and `android-e2e`) skip their steps on the code that passed them before, e.g. after a change of the documentation only (the patterns of `.github/tested-tree-ignore`, README.md#the-tested-trees of mcloud-conventions). A pull request is merged through the merge queue of `develop`: `gh pr merge <number>`, without `--delete-branch`; the group tests the merge with the latest `develop` once, and its push skips the tests (README.md#the-merge-queue of mcloud-conventions).
+
+Dependabot (`.github/dependabot.yml`) opens one pull request a week per ecosystem (a group of its updates; the security updates stay one pull request each): the GitHub Actions, the images of the `Dockerfile` (`docker`) and the Go modules (`gomod`); the shared linters of `tests/requirements-lint.txt` are updated in mcloud-conventions.
+
+The conventions of the style, the formatting and the tooling of this repository are in [CONVENTIONS.md](CONVENTIONS.md), the same in all the MCloud repositories.
 
 ## Support
 

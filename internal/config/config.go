@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/zebrunner/mcloud-mdm/internal/android"
 )
 
 // Config is the validated configuration.
@@ -81,6 +83,9 @@ type Config struct {
 	AndroidMQTTListen string
 	// HeadwindMQTTBroker is the MQTT broker of Headwind MDM (host:port) the MQTT proxy connects to
 	HeadwindMQTTBroker string
+	// AndroidFRPAccounts are the Google account IDs of the farm, comma separated: the accounts that unlock a device
+	// reset with the preset frp-accounts (the admin UI may give others)
+	AndroidFRPAccounts string
 }
 
 var headwindPath = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)?$`)
@@ -166,6 +171,11 @@ func Load(getenv func(string) string) (*Config, error) {
 	if c.AndroidDeviceKeyPrevious != "" && (c.AndroidDeviceKey == "" || c.AndroidDeviceKeyPrevious == c.AndroidDeviceKey) {
 		errs = append(errs, errors.New("MDM_ANDROID_DEVICE_KEY_PREVIOUS: the key before MDM_ANDROID_DEVICE_KEY, another one"))
 	}
+	frp, err := android.FRPAccounts(get("MDM_ANDROID_FRP_ACCOUNTS", ""))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("MDM_ANDROID_FRP_ACCOUNTS: %w", err))
+	}
+	c.AndroidFRPAccounts = frp
 	switch v := get("MDM_ENFORCE_NODE_BINDING", "true"); v {
 	case "true":
 		c.EnforceNodeBinding = true
