@@ -72,11 +72,13 @@ var Presets = []*Preset{
 	},
 	{
 		Name: "wifi-allowed-only", Title: "Wi-Fi of the allowed network only", ID: Prefix + "wifi-allowed-only",
-		Params: []string{"ssid", "password", "encryption"},
-		Hint: "The network of the profile (auto join) + forceWiFiToAllowedNetworksOnly (only the networks of profiles) + " +
-			"forceWiFiPowerOn (Wi-Fi cannot be turned off, MDM keeps its connection). A wrong SSID or password leaves the " +
-			"device without Wi-Fi and MDM: only the agent of its host recovers it over USB (removes the MDM profile, iOS " +
-			"removes every MDM profile with it, and enrolls again). The password is not stored by mcloud-mdm.",
+		Params: []string{"ssid", "password", "encryption", "power"},
+		Hint: "The network of the profile (auto join) + forceWiFiToAllowedNetworksOnly (only the networks of profiles). " +
+			"Power locked (the default): + forceWiFiPowerOn, Wi-Fi cannot be turned off and MDM keeps its connection. " +
+			"Power user: the user can turn Wi-Fi off (offline tests of an app); while it is off MDM cannot reach the " +
+			"device, a USB device stays in STF and WDA. A wrong SSID or password leaves the device without Wi-Fi and " +
+			"MDM: only the agent of its host recovers it over USB (removes the MDM profile, iOS removes every MDM " +
+			"profile with it, and enrolls again). The password is not stored by mcloud-mdm.",
 		build: func(_ string, p map[string]string) ([]any, string, error) {
 			if p["ssid"] == "" {
 				return nil, "", errors.New("ssid is required")
@@ -92,10 +94,18 @@ var Presets = []*Preset{
 			if p["password"] != "" {
 				wifi["Password"] = p["password"]
 			}
+			access := map[string]any{"forceWiFiToAllowedNetworksOnly": true}
+			// a saved set of before the parameter has no power: locked, as it was
+			switch p["power"] {
+			case "", "locked":
+				access["forceWiFiPowerOn"] = true
+			case "user":
+			default:
+				return nil, "", fmt.Errorf("power %q: locked or user", p["power"])
+			}
 			return []any{
 				map[string]any{"PayloadType": "com.apple.wifi.managed", "keys": wifi},
-				map[string]any{"PayloadType": "com.apple.applicationaccess", "keys": map[string]any{
-					"forceWiFiToAllowedNetworksOnly": true, "forceWiFiPowerOn": true}},
+				map[string]any{"PayloadType": "com.apple.applicationaccess", "keys": access},
 			}, "Wi-Fi " + p["ssid"] + " only", nil
 		},
 	},

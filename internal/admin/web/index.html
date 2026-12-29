@@ -515,6 +515,12 @@ function renderCounters() {
   $("formSave").disabled = !acts.length;
 }
 
+// the parameters of the iOS presets chosen from a list: the first value is the default
+const selectParams = {
+  encryption: {title: "encryption", values: ["Any", "WPA2", "WPA3", "WPA", "None"]},
+  power: {title: "power: locked (Wi-Fi cannot be turned off) or user (the user can turn Wi-Fi off, MDM cannot reach the device while it is off)", values: ["locked", "user"]},
+};
+
 function buildPresetForm() {
   const p = cur(), box = $("presetForm"); box.innerHTML = "";
   for (const x of p.presets) {
@@ -533,14 +539,14 @@ function buildPresetForm() {
       p.params[x.name] ||= {};
       for (const key of x.params) {
         let input;
-        if (key === "encryption") {
-          input = el("select", {title: "encryption"});
-          for (const v of ["Any", "WPA2", "WPA3", "WPA", "None"]) input.append(el("option", {text: v}));
+        if (selectParams[key]) {
+          input = el("select", {title: selectParams[key].title});
+          for (const v of selectParams[key].values) input.append(el("option", {text: v}));
         } else {
           const hint = (x.param_hints || {})[key] || key;
           input = el("input", {type: key === "password" ? "password" : "text", placeholder: hint, autocomplete: "off", title: key === "password" ? "never stored: asked again when a set is applied" : hint});
         }
-        input.value = p.params[x.name][key] || (key === "encryption" ? "Any" : "");
+        input.value = p.params[x.name][key] || (selectParams[key] ? selectParams[key].values[0] : "");
         input.oninput = input.onchange = () => { p.params[x.name][key] = input.value; };
         params.append(input);
       }

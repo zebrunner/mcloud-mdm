@@ -518,7 +518,14 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 | `bluetooth-off` | `Settings` Bluetooth off, then `allowBluetoothModification: false` | restriction active |
 | `airdrop-off` | `allowAirDrop: false` | restriction active |
 | `erase-off` | `allowEraseContentAndSettings: false`, `allowUIConfigurationProfileInstallation: false` | |
-| `wifi-allowed-only` | `com.apple.wifi.managed` + `forceWiFiToAllowedNetworksOnly`, `forceWiFiPowerOn` | the SSID and the password are typed in the UI, not stored |
+| `wifi-allowed-only` | `com.apple.wifi.managed` + `forceWiFiToAllowedNetworksOnly`, `forceWiFiPowerOn` (the parameter `power`: `locked`, the default, or `user` without it) | the SSID and the password are typed in the UI, not stored |
+
+`wifi-allowed-only` keeps the devices on the networks of the profiles: `forceWiFiToAllowedNetworksOnly`. Its parameter `power`, a list in the admin UI:
+
+- `locked` (the default; a saved set without it too): `forceWiFiPowerOn`, Wi-Fi cannot be turned off and MDM keeps its connection;
+- `user`: the user can turn Wi-Fi off, e.g. for the offline tests of an app. While Wi-Fi is off MDM cannot reach the device (its commands wait in the queue until it connects again); a USB device stays in STF and WDA.
+
+The profile keeps its identifier with both values: applying the preset with the other value replaces the installed profile.
 
 ## Limitations
 
