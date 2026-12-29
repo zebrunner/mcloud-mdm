@@ -29,6 +29,7 @@ const (
 	SetupURI       = "content://" + AgentPackage + ".mcloud"
 	configPrefix   = "mcloud-"
 	releasePush    = "mcloudRelease"
+	wipePush       = "mcloudWipe"
 	baseConfigName = "Common - Minimal"
 )
 
@@ -65,6 +66,9 @@ const (
 	SecureAgent      = "6.40.4"
 	SecurePermission = "android.permission.WRITE_SECURE_SETTINGS"
 )
+
+// FRPAgent is the first agent with the factory reset protection policy and the wipe without it.
+const FRPAgent = "6.40.6"
 
 // Presets of the Android devices, checked on a Pixel 3 XL (Android 12) and an Android 16 emulator.
 // DISALLOW_DEBUGGING_FEATURES, DISALLOW_INSTALL_APPS and DISALLOW_UNINSTALL_APPS are never offered: they break adb
@@ -209,8 +213,29 @@ var Presets = []*Preset{
 	},
 	{
 		Name: "erase-off", Title: "Forbid factory reset",
-		Hint:         "DISALLOW_FACTORY_RESET (no_factory_reset): Settings cannot erase the device. The recovery mode still can.",
+		Hint: "DISALLOW_FACTORY_RESET (no_factory_reset): Settings cannot erase the device. The recovery mode still " +
+			"can: frp-off and frp-accounts decide what the device asks for then.",
 		Restrictions: []string{"no_factory_reset"},
+	},
+	{
+		Name: "frp-off", Title: "Skip the account check after a factory reset (FRP)",
+		Hint: "setFactoryResetProtectionPolicy with FRP disabled (Android 11+): a device reset in the recovery mode " +
+			"asks for no account in its Setup Wizard. Below Android 11 the device log tells it is not supported. " +
+			"Samsung's Reactivation Lock (a Samsung account) is separate. It wins over the farm accounts. Off: the " +
+			"policy is cleared, the account of the device unlocks it again.",
+		Settings: map[string]string{"mcloud.frpOff": "1"}, SettingsOff: map[string]string{"mcloud.frpOff": "0"},
+		Agent: FRPAgent,
+	},
+	{
+		Name: "frp-accounts", Title: "Only the farm accounts unlock a reset device (FRP)",
+		Hint: "setFactoryResetProtectionPolicy with the Google accounts of the farm (Android 11+): after a reset in " +
+			"the recovery mode one of them unlocks the device, not the account a tester signed in with. The IDs " +
+			"of the accounts (People API, people/<ID>), empty: MDM_ANDROID_FRP_ACCOUNTS. Below Android 11 the " +
+			"device log tells it is not supported. Off: the policy is cleared.",
+		Params:     []string{"accounts"},
+		ParamHints: map[string]string{"accounts": "Google account IDs, comma separated (empty: MDM_ANDROID_FRP_ACCOUNTS)"},
+		Settings:   map[string]string{"mcloud.frpAccounts": "{accounts}"}, SettingsOff: map[string]string{"mcloud.frpAccounts": "0"},
+		Agent: FRPAgent,
 	},
 	{
 		Name: "wifi-locked", Title: "Lock the Wi-Fi networks",
@@ -255,6 +280,9 @@ type Manager struct {
 	CA       []byte
 	// Pins are the TLS pins of PublicURL for the agents (HMDM_TLS_PIN, comma separated), empty: none
 	Pins string
+	// FRPAccounts are the Google account IDs of the farm (MDM_ANDROID_FRP_ACCOUNTS, comma separated): the accounts
+	// of frp-accounts without its parameter
+	FRPAccounts string
 	// Keys are the secrets of the agents: their own ones (MDM_ANDROID_DEVICE_KEY) and the shared one (Secret);
 	// Agents remembers how each agent authenticated, Known caches the devices of Headwind MDM (nil: not used)
 	Keys   *agentauth.Keys
@@ -714,12 +742,46 @@ func same(got, want any) bool {
 var (
 	proxyPattern = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}$`)
 	hostPattern  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$`)
+	// accountPattern: the user ID of a Google account (People API: people/<ID>)
+	accountPattern = regexp.MustCompile(`^[0-9]{1,30}$`)
 )
 
+// MaxFRPAccounts is the number of accounts of frp-accounts at most.
+const MaxFRPAccounts = 10
+
+// FRPAccounts validates a list of Google account IDs (comma or space separated) and returns it comma separated.
+func FRPAccounts(value string) (string, error) {
+	var list []string
+	for _, a := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		if !accountPattern.MatchString(a) {
+			return "", fmt.Errorf("account %q: the user ID of a Google account, digits only (People API: people/<ID>)", a)
+		}
+		if !slices.Contains(list, a) {
+			list = append(list, a)
+		}
+	}
+	if len(list) > MaxFRPAccounts {
+		return "", fmt.Errorf("%d accounts at most", MaxFRPAccounts)
+	}
+	return strings.Join(list, ","), nil
+}
+
 // presetParam validates a parameter of a preset
-func presetParam(key, value string) (string, error) {
+func (m *Manager) presetParam(key, value string) (string, error) {
 	value = strings.TrimSpace(value)
 	switch key {
+	case "accounts":
+		if value == "" {
+			value = m.FRPAccounts
+		}
+		list, err := FRPAccounts(value)
+		if err != nil {
+			return "", err
+		}
+		if list == "" {
+			return "", errors.New("no account: the Google account IDs, or MDM_ANDROID_FRP_ACCOUNTS of the farm")
+		}
+		return list, nil
 	case "text":
 		if value == "" {
 			return defaultLockText, nil
@@ -774,14 +836,14 @@ func AgentAtLeast(have, want string) bool {
 }
 
 // CheckPreset validates a preset and its parameters before a job runs it.
-func CheckPreset(name string, on bool, params map[string]string) error {
+func (m *Manager) CheckPreset(name string, on bool, params map[string]string) error {
 	p := preset(name)
 	if p == nil {
 		return fmt.Errorf("no Android preset %q", name)
 	}
 	if on {
 		for _, key := range p.Params {
-			if _, err := presetParam(key, params[key]); err != nil {
+			if _, err := m.presetParam(key, params[key]); err != nil {
 				return fmt.Errorf("%s: %w", p.Title, err)
 			}
 		}
@@ -799,7 +861,7 @@ func (m *Manager) SetPreset(serial, name string, on bool, params map[string]stri
 	values := map[string]string{"today": m.now().Format("01-02")}
 	if on {
 		for _, key := range p.Params {
-			v, err := presetParam(key, params[key])
+			v, err := m.presetParam(key, params[key])
 			if err != nil {
 				return err
 			}

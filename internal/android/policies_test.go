@@ -101,14 +101,14 @@ func TestAgentPresets(t *testing.T) {
 	}
 	for name, params := range map[string]map[string]string{"proxy": {"proxy": "a b:1"}, "private-dns": {"host": "localhost"},
 		"lockscreen-info": {"text": "a\nb"}} {
-		if err := CheckPreset(name, true, params); err == nil {
+		if err := m.CheckPreset(name, true, params); err == nil {
 			t.Errorf("%s %v accepted", name, params)
 		}
-		if err := CheckPreset(name, false, params); err != nil {
+		if err := m.CheckPreset(name, false, params); err != nil {
 			t.Errorf("off needs no parameter: %v", err)
 		}
 	}
-	if err := CheckPreset("proxy", true, map[string]string{"proxy": "proxy.lab:70000"}); err == nil {
+	if err := m.CheckPreset("proxy", true, map[string]string{"proxy": "proxy.lab:70000"}); err == nil {
 		t.Error("a port above 65535 accepted")
 	}
 }
@@ -291,5 +291,105 @@ func TestSecurePresets(t *testing.T) {
 	f.mu.Unlock()
 	if d, _ := m.Device("SER001"); len(d.Problems) != 0 {
 		t.Errorf("granted: %v", d.Problems)
+	}
+}
+
+func TestFRPPresets(t *testing.T) {
+	f, m := setup(t)
+	if _, err := m.Enroll("SER001", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	installed(f, "SER001", "6.40.5-mcloud")
+	if err := m.SetPreset("SER001", "frp-off", true, nil); err == nil || !strings.Contains(err.Error(), "6.40.6-mcloud+") {
+		t.Errorf("an agent before the FRP policy: %v", err)
+	}
+	installed(f, "SER001", "6.40.6-mcloud")
+	// no account given and none of the farm
+	if err := m.SetPreset("SER001", "frp-accounts", true, nil); err == nil || !strings.Contains(err.Error(), "MDM_ANDROID_FRP_ACCOUNTS") {
+		t.Errorf("no account: %v", err)
+	}
+	if err := m.CheckPreset("frp-accounts", true, map[string]string{"accounts": "user@example.com"}); err == nil {
+		t.Error("an email accepted as an account ID")
+	}
+	if err := m.SetPreset("SER001", "frp-accounts", true, map[string]string{"accounts": " 100000000000000000001, 100000000000000000002 "}); err != nil {
+		t.Fatal(err)
+	}
+	settings := func() map[string]string {
+		return headwind.Config(f.configs[f.devices["SER001"].ConfigurationID]).AppSettings(AgentPackage)
+	}
+	if s := settings(); s["mcloud.frpAccounts"] != "100000000000000000001,100000000000000000002" {
+		t.Errorf("the accounts given: %v", s)
+	}
+	// the parameter empty: the accounts of the farm
+	m.FRPAccounts = "100000000000000000003"
+	if err := m.CheckPreset("frp-accounts", true, nil); err != nil {
+		t.Errorf("the accounts of the farm: %v", err)
+	}
+	if err := m.SetPreset("SER001", "frp-accounts", true, map[string]string{"accounts": ""}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetPreset("SER001", "frp-off", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s := settings(); s["mcloud.frpAccounts"] != "100000000000000000003" || s["mcloud.frpOff"] != "1" {
+		t.Errorf("the accounts of the farm and FRP off: %v", s)
+	}
+	if d, err := m.Device("SER001"); err != nil || !d.Presets["frp-off"] || !d.Presets["frp-accounts"] {
+		t.Errorf("on: %+v %v", d, err)
+	}
+	for _, name := range []string{"frp-off", "frp-accounts"} {
+		if err := m.SetPreset("SER001", name, false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := settings(); s["mcloud.frpAccounts"] != "0" || s["mcloud.frpOff"] != "0" {
+		t.Errorf("off clears the policy: %v", s)
+	}
+	if d, _ := m.Device("SER001"); d.Presets["frp-off"] || d.Presets["frp-accounts"] {
+		t.Errorf("off: %v", d.Presets)
+	}
+}
+
+func TestFRPAccounts(t *testing.T) {
+	for in, want := range map[string]string{"": "", "1": "1", "1, 2 2\t3,,1": "1,2,3"} {
+		if got, err := FRPAccounts(in); err != nil || got != want {
+			t.Errorf("%q: %q %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"user@example.com", "12a", strings.Repeat("1", 31), "1,2,3,4,5,6,7,8,9,10,11"} {
+		if _, err := FRPAccounts(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestWipe(t *testing.T) {
+	f, m := setup(t)
+	if _, err := m.Enroll("SER001", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	installed(f, "SER001", "6.40.6-mcloud")
+	// the device leaves MDM: never without the word of the confirmation
+	for _, args := range []map[string]string{nil, {"confirm": "wipe"}, {"confirm": "yes"}} {
+		if err := m.Send("SER001", "wipe", args); err == nil || !strings.Contains(err.Error(), "type WIPE to confirm") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if err := m.Send("SER001", "wipe", map[string]string{"confirm": "WIPE"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Send("SER001", "wipe", map[string]string{"confirm": " WIPE ", "external": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	pushes := f.pushes
+	f.mu.Unlock()
+	if len(pushes) != 2 || pushes[0]["messageType"] != "mcloudWipe" || pushes[0]["payload"] != nil ||
+		pushes[1]["messageType"] != "mcloudWipe" || pushes[1]["payload"] != `{"external":"1"}` {
+		t.Errorf("pushes: %v", pushes)
+	}
+	installed(f, "SER001", "6.40.5-mcloud")
+	if err := m.Send("SER001", "wipe", map[string]string{"confirm": "WIPE"}); err == nil || !strings.Contains(err.Error(), "6.40.6-mcloud+") {
+		t.Errorf("an agent before the wipe: %v", err)
 	}
 }

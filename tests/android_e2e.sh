@@ -149,6 +149,17 @@ d = [x for x in json.load(sys.stdin)["devices"] if x["serial"] == sys.argv[1]]
 sys.exit(0 if d and (d[0].get("health") or {}).get("storage_total_mb") else 1)' "$SERIAL"
 }
 
+# frp_applied: the agent set the factory reset protection policy, or found the device without the FRP data (an
+# emulator may have none)
+# called by wait_for
+# shellcheck disable=SC2329
+frp_applied() {
+  local log
+  log="$(admin GET "/api/android/log?serial=${SERIAL}")"
+  grep -qF "factory reset protection off: no account" <<< "$log" ||
+    grep -qF "factory reset protection policy: not supported on this device" <<< "$log"
+}
+
 # preset <name> <on: true|false> [<params JSON>]: a preset of the device through the admin API
 preset() {
   admin POST /api/android/preset '{"serial":"'"$SERIAL"'","name":"'"$1"'","on":'"$2"',"params":'"${3:-{\}}"'}'
@@ -324,6 +335,13 @@ check_contains "the preset power-menu-off" '"ok":true' "$(preset power-menu-off 
 run_check "the power menu guard is enabled (an accessibility service of the agent)" wait_for 120 guard_enabled
 # three tries: the quick settings of a slow emulator may not be open yet when the power button is looked for
 run_check "the power menu closes at once" wait_for 3 power_menu_closes
+
+section "the factory reset protection (6.40.6-mcloud)"
+check_contains "the preset frp-off" '"ok":true' "$(preset frp-off true)"
+run_check "the agent applies the policy" wait_for 120 frp_applied
+check_contains "the preset frp-accounts needs the accounts of the farm" "MDM_ANDROID_FRP_ACCOUNTS" "$(preset frp-accounts true)"
+check_contains "the wipe needs its confirmation" "type WIPE to confirm" \
+  "$(admin POST /api/android/command '{"serial":"'"$SERIAL"'","name":"wipe"}')"
 
 section "the shared secret is refused for the device"
 legacy="$(printf '%s' "${shared}${SERIAL}" | openssl dgst -sha1 -r | cut -d ' ' -f 1 | tr 'a-f' 'A-F')"

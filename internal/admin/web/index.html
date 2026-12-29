@@ -623,6 +623,16 @@ async function runActions(actions, title, devs = targets()) {
       if (v.v) a.params = {...(a.params || {}), [prm.key]: v.v};
     }
   }
+  // a command the device leaves MDM with (Wipe): the word of the command typed, once, never a schedule
+  for (const a of actions) {
+    const c = view === "android" && a.kind === "command" ? P.android.commands.find(x => x.name === a.name) : null;
+    if (!c || !c.confirm) continue;
+    const v = await ask(`${c.title} on ${devs.length} device${devs.length > 1 ? "s" : ""}: ${devs.slice(0, 6).map(d => d.name || short(d.id)).join(", ")}${devs.length > 6 ? ", ..." : ""}.\n\n${c.hint}\n\nType ${c.confirm} to confirm.`,
+      [{key: "v", label: `type ${c.confirm}`}], "Continue");
+    if (v === null) return;
+    if (v.v.trim() !== c.confirm) return toast(`not confirmed: type ${c.confirm}`);
+    a.params = {...(a.params || {}), confirm: c.confirm};
+  }
   const danger = dangerous(actions);
   let text = `${title ? title + "\n\n" : ""}${describe(actions)}\n\non ${devs.length} device${devs.length > 1 ? "s" : ""}: ${devs.slice(0, 6).map(d => d.name || short(d.id)).join(", ")}${devs.length > 6 ? ", ..." : ""}`;
   if (danger.length) text += `\n\nChanges the devices: ${danger.join(", ")}.` + (danger.includes("Wi-Fi of the allowed network only") ? " A wrong SSID or password leaves a device without Wi-Fi and MDM until the agent of its host recovers it over USB." : "");
@@ -734,7 +744,8 @@ function chooseCommand(name) {
   const key = view === "ios" ? c.type : c.name;
   $("catalog").value = key; localStorage.setItem("cmd-" + view, key);
   $("cmdHint").textContent = c.hint || "";
-  $("cmdNote").textContent = [c.supervised ? "supervised only" : "", c.danger ? "changes the devices: asks first" : ""].filter(Boolean).join(" - ");
+  $("cmdNote").textContent = [c.supervised ? "supervised only" : "", c.danger ? "changes the devices: asks first" : "",
+    c.confirm ? `type ${c.confirm} to confirm, never in a set or a schedule` : ""].filter(Boolean).join(" - ");
   $("cmdArgsIOS").style.display = view === "ios" ? "" : "none";
   $("cmdArgsAndroid").style.display = view === "android" ? "" : "none";
   if (view === "ios") { $("args").value = JSON.stringify(c.args, null, 2); return; }
@@ -1030,7 +1041,10 @@ async function init() {
   $("formClear").onclick = () => { const p = cur(); p.form = {}; p.params = {}; p.extra = []; p.setName = ""; buildPresetForm(); };
   $("catalog").onchange = () => chooseCommand($("catalog").value);
   $("cmdSend").onclick = () => { const a = commandAction(); if (a) runActions([a]); };
-  $("cmdAdd").onclick = () => { const a = commandAction(); if (!a) return; cur().extra.push(a); renderFormCommands(); renderCounters(); toast(`${commandTitle(a.name)} added to the set (Settings)`); };
+  $("cmdAdd").onclick = () => { const a = commandAction(); if (!a) return;
+    const c = view === "android" ? P.android.commands.find(x => x.name === a.name) : null;
+    if (c && c.confirm) return toast(`${c.title} runs once: not in a set`);
+    cur().extra.push(a); renderFormCommands(); renderCounters(); toast(`${commandTitle(a.name)} added to the set (Settings)`); };
   $("cmdPush").onclick = () => runActions([{kind: "push"}]);
   $("dataFile").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zebrunner/mcloud-mdm/internal/android"
 	"github.com/zebrunner/mcloud-mdm/internal/stf"
 )
 
@@ -251,5 +252,41 @@ func TestDefaultSetOnEnrollment(t *testing.T) {
 	}
 	if code, _ := postJSON(t, srv.URL+"/api/sets/assign", map[string]any{"platform": "ios", "name": "Nothing", "devices": []string{udid}}); code != http.StatusBadRequest {
 		t.Errorf("assign an unknown set: %d", code)
+	}
+}
+
+func TestAndroidWipeAndFRPAccounts(t *testing.T) {
+	_, srv, st, s := setupServer(t)
+	// no request reaches Headwind MDM: the actions are refused before
+	s.Android = &android.Manager{}
+	wipe := func(params map[string]any) []map[string]any {
+		return []map[string]any{{"kind": "command", "name": "wipe", "params": params}}
+	}
+	for _, params := range []map[string]any{nil, {"confirm": "wipe"}} {
+		code, out := postJSON(t, srv.URL+"/api/jobs", map[string]any{"platform": "android", "devices": []string{"R3CX00000AA"},
+			"actions": wipe(params)})
+		if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "type WIPE to confirm") {
+			t.Errorf("a wipe without its confirmation %v: %d %v", params, code, out)
+		}
+	}
+	// confirmed or not, a wipe is never kept to run again
+	confirmed := wipe(map[string]any{"confirm": "WIPE"})
+	if code, out := postJSON(t, srv.URL+"/api/sets/save", map[string]any{"platform": "android", "name": "x", "actions": confirmed}); code != http.StatusBadRequest ||
+		!strings.Contains(out["error"].(string), "not in a set or a schedule") {
+		t.Errorf("a set with a wipe: %d %v", code, out)
+	}
+	if code, out := postJSON(t, srv.URL+"/api/schedules", map[string]any{"platform": "android", "devices": []string{"R3CX00000AA"},
+		"actions": confirmed, "start_at": "2026-11-30T02:00:00Z", "every_hours": 24}); code != http.StatusBadRequest ||
+		!strings.Contains(out["error"].(string), "not in a set or a schedule") {
+		t.Errorf("a schedule with a wipe: %d %v", code, out)
+	}
+	// frp-accounts without its parameter takes the accounts of the farm (MDM_ANDROID_FRP_ACCOUNTS)
+	frp := map[string]any{"platform": "android", "name": "frp", "actions": []map[string]any{{"kind": "preset", "name": "frp-accounts", "on": true}}}
+	if code, out := postJSON(t, srv.URL+"/api/sets/save", frp); code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "MDM_ANDROID_FRP_ACCOUNTS") {
+		t.Errorf("no account of the farm: %d %v", code, out)
+	}
+	s.Android.FRPAccounts = "100000000000000000001"
+	if code, out := postJSON(t, srv.URL+"/api/sets/save", frp); code != http.StatusOK || len(st.Sets()) != 1 {
+		t.Errorf("the accounts of the farm: %d %v", code, out)
 	}
 }
