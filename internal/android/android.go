@@ -68,7 +68,7 @@ const (
 )
 
 // FRPAgent is the first agent with the factory reset protection policy and the wipe without it.
-const FRPAgent = "6.40.6"
+const FRPAgent = "6.40.7"
 
 // Presets of the Android devices, checked on a Pixel 3 XL (Android 12) and an Android 16 emulator.
 // DISALLOW_DEBUGGING_FEATURES, DISALLOW_INSTALL_APPS and DISALLOW_UNINSTALL_APPS are never offered: they break adb
