@@ -106,9 +106,22 @@ func TestPresets(t *testing.T) {
 	if _, err := wifi.Build("Org", map[string]string{"ssid": "x", "encryption": "ROT13"}); err == nil {
 		t.Error("an unknown encryption is accepted")
 	}
+	// no default encryption: Any does not join a WPA3-only network and cuts the device off (#77)
+	if _, err := wifi.Build("Org", map[string]string{"ssid": "x"}); err == nil || !strings.Contains(err.Error(), "encryption") {
+		t.Errorf("a network without its encryption is accepted: %v", err)
+	}
+	for _, enc := range []string{"WPA3", "Any"} {
+		data, err := wifi.Build("Org", map[string]string{"ssid": "Farm", "encryption": enc})
+		if err != nil {
+			t.Fatalf("encryption %s: %v", enc, err)
+		}
+		if got := payloads(t, decode(t, data))["com.apple.wifi.managed"]["EncryptionType"]; got != enc {
+			t.Errorf("encryption %s: %v", enc, got)
+		}
+	}
 	// a saved set without power is locked, as before the parameter
 	for power, locked := range map[string]bool{"": true, "locked": true, "user": false} {
-		data, err := wifi.Build("Org", map[string]string{"ssid": "Farm", "power": power})
+		data, err := wifi.Build("Org", map[string]string{"ssid": "Farm", "encryption": "WPA3", "power": power})
 		if err != nil {
 			t.Fatalf("power %q: %v", power, err)
 		}
@@ -119,7 +132,7 @@ func TestPresets(t *testing.T) {
 			t.Errorf("power %q: %v %v", power, m["PayloadIdentifier"], access)
 		}
 	}
-	if _, err := wifi.Build("Org", map[string]string{"ssid": "x", "power": "off"}); err == nil {
+	if _, err := wifi.Build("Org", map[string]string{"ssid": "x", "encryption": "WPA3", "power": "off"}); err == nil {
 		t.Error("an unknown power is accepted")
 	}
 	bt, _ := FindPreset("bluetooth-off")

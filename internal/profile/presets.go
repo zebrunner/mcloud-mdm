@@ -76,17 +76,22 @@ var Presets = []*Preset{
 		Hint: "The network of the profile (auto join) + forceWiFiToAllowedNetworksOnly (only the networks of profiles). " +
 			"Power locked (the default): + forceWiFiPowerOn, Wi-Fi cannot be turned off and MDM keeps its connection. " +
 			"Power user: the user can turn Wi-Fi off (offline tests of an app); while it is off MDM cannot reach the " +
-			"device, a USB device stays in STF and WDA. A wrong SSID or password leaves the device without Wi-Fi and " +
+			"device, a USB device stays in STF and WDA. Encryption is the security of the network, required: WPA3 for a " +
+			"WPA3 network (Any does not join a WPA3-only network). A wrong SSID, password or encryption leaves the device " +
+			"without Wi-Fi and " +
 			"MDM: only the agent of its host recovers it over USB (removes the MDM profile, iOS removes every MDM " +
 			"profile with it, and enrolls again). The password is not stored by mcloud-mdm.",
 		build: func(_ string, p map[string]string) ([]any, string, error) {
 			if p["ssid"] == "" {
 				return nil, "", errors.New("ssid is required")
 			}
-			wifi := map[string]any{"SSID_STR": p["ssid"], "AutoJoin": true, "EncryptionType": "Any"}
+			wifi := map[string]any{"SSID_STR": p["ssid"], "AutoJoin": true}
+			// no default: Any does not join a WPA3-only network (SAE), and a network the device cannot join cuts it
+			// off with forceWiFiToAllowedNetworksOnly (#77)
 			switch p["encryption"] {
-			case "", "Any":
-			case "WPA", "WPA2", "WPA3", "None":
+			case "":
+				return nil, "", errors.New("encryption is required: the security of the network (WPA3 for a WPA3 network)")
+			case "Any", "WPA", "WPA2", "WPA3", "None":
 				wifi["EncryptionType"] = p["encryption"]
 			default:
 				return nil, "", fmt.Errorf("encryption %q: Any, WPA, WPA2, WPA3 or None", p["encryption"])
