@@ -32,7 +32,7 @@ func TestSchedules(t *testing.T) {
 	code, out := postJSON(t, srv.URL+"/api/schedules", map[string]any{
 		"platform": "ios", "title": "nightly", "devices": []string{udid}, "every_hours": 24.0,
 		"start_at": start.Format(time.RFC3339), "actions": []map[string]any{{"kind": "push"},
-			{"kind": "preset", "name": "wifi-allowed-only", "on": true, "params": map[string]any{"ssid": "Lab", "password": "secret"}}},
+			{"kind": "preset", "name": "wifi-allowed-only", "on": true, "params": map[string]any{"ssid": "Lab", "password": "secret", "encryption": "WPA3"}}},
 	})
 	if code != http.StatusOK {
 		t.Fatalf("add: %d %v", code, out)
