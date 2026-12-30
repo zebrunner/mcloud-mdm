@@ -223,7 +223,7 @@ func TestDefaultSetOnEnrollment(t *testing.T) {
 	hub, srv, st := setup(t)
 	if code, out := postJSON(t, srv.URL+"/api/sets/save", map[string]any{"platform": "ios", "name": "Base", "actions": []map[string]any{
 		{"kind": "preset", "name": "airdrop-off", "on": true},
-		{"kind": "preset", "name": "wifi-allowed-only", "on": true, "params": map[string]any{"ssid": "LAB", "password": "x"}},
+		{"kind": "preset", "name": "wifi-allowed-only", "on": true, "params": map[string]any{"ssid": "LAB", "password": "x", "encryption": "WPA3"}},
 	}}); code != http.StatusOK {
 		t.Fatalf("save: %d %v", code, out)
 	}

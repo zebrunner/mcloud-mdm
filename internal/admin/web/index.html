@@ -515,9 +515,9 @@ function renderCounters() {
   $("formSave").disabled = !acts.length;
 }
 
-// the parameters of the iOS presets chosen from a list: the first value is the default
+// the parameters of the iOS presets chosen from a list: the first value is the default, "" none (to choose)
 const selectParams = {
-  encryption: {title: "encryption", values: ["Any", "WPA2", "WPA3", "WPA", "None"]},
+  encryption: {title: "encryption: the security of the network (WPA3 for a WPA3 network: Any does not join it and the device is left without Wi-Fi)", values: ["", "WPA3", "WPA2", "WPA", "None", "Any"], labels: {"": "encryption?"}},
   power: {title: "power: locked (Wi-Fi cannot be turned off) or user (the user can turn Wi-Fi off, MDM cannot reach the device while it is off)", values: ["locked", "user"]},
 };
 
@@ -541,7 +541,7 @@ function buildPresetForm() {
         let input;
         if (selectParams[key]) {
           input = el("select", {title: selectParams[key].title});
-          for (const v of selectParams[key].values) input.append(el("option", {text: v}));
+          for (const v of selectParams[key].values) input.append(el("option", {value: v, text: (selectParams[key].labels || {})[v] || v}));
         } else {
           const hint = (x.param_hints || {})[key] || key;
           input = el("input", {type: key === "password" ? "password" : "text", placeholder: hint, autocomplete: "off", title: key === "password" ? "never stored: asked again when a set is applied" : hint});

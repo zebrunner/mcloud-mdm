@@ -215,6 +215,10 @@ func TestPresetInstall(t *testing.T) {
 	if code, _ := postJSON(t, srv.URL+"/api/preset/install", map[string]any{"udid": udid, "name": "wifi-allowed-only", "params": map[string]any{"ssid": ""}}); code != http.StatusBadRequest {
 		t.Errorf("wifi without ssid: %d", code)
 	}
+	// nothing is sent to the device for a network without its encryption (#77)
+	if code, out := postJSON(t, srv.URL+"/api/preset/install", map[string]any{"udid": udid, "name": "wifi-allowed-only", "params": map[string]any{"ssid": "Lab", "password": "x"}}); code != http.StatusBadRequest || !strings.Contains(str(out, "error"), "encryption is required") {
+		t.Errorf("wifi without encryption: %d %v", code, out)
+	}
 }
 
 // TestPresetTitlesNoNegation: a preset is set On or Off, a negation in its title would read as "AirDrop off: Off"

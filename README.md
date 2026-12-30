@@ -518,12 +518,14 @@ Three tabs: iOS, Android and Server (`#ios`, `#android`, `#server` in the URL).
 | `bluetooth-off` | `Settings` Bluetooth off, then `allowBluetoothModification: false` | restriction active |
 | `airdrop-off` | `allowAirDrop: false` | restriction active |
 | `erase-off` | `allowEraseContentAndSettings: false`, `allowUIConfigurationProfileInstallation: false` | |
-| `wifi-allowed-only` | `com.apple.wifi.managed` + `forceWiFiToAllowedNetworksOnly`, `forceWiFiPowerOn` (the parameter `power`: `locked`, the default, or `user` without it) | the SSID and the password are typed in the UI, not stored |
+| `wifi-allowed-only` | `com.apple.wifi.managed` + `forceWiFiToAllowedNetworksOnly`, `forceWiFiPowerOn` (the parameter `power`: `locked`, the default, or `user` without it) | with a WPA3 network: `WPA3` joins, the switch locked (`user`: free), only that network listed; `Any`, `WPA2`, `WPA`: no network at all; the SSID and the password are typed in the UI, not stored |
 
 `wifi-allowed-only` keeps the devices on the networks of the profiles: `forceWiFiToAllowedNetworksOnly`. Its parameter `power`, a list in the admin UI:
 
 - `locked` (the default; a saved set without it too): `forceWiFiPowerOn`, Wi-Fi cannot be turned off and MDM keeps its connection;
 - `user`: the user can turn Wi-Fi off, e.g. for the offline tests of an app. While Wi-Fi is off MDM cannot reach the device (its commands wait in the queue until it connects again); a USB device stays in STF and WDA.
+
+Its parameter `encryption` is the security of the network, required (`WPA3`, `WPA2`, `WPA`, `None`, `Any`): iOS matches the network of the profile with the network it sees by it. `Any` does not match a WPA3-only network (SAE): the device leaves the network it is on, lists no network at all and cannot reach MDM. A wrong SSID, password or encryption does the same; only the agent of the host of the device recovers it over USB (removes the MDM profile, iOS removes every MDM profile with it, joins the network and enrolls again). Check the preset on one device first.
 
 The profile keeps its identifier with both values: applying the preset with the other value replaces the installed profile.
 
